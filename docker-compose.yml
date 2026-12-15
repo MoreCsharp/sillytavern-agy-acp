@@ -1,0 +1,42 @@
+services:
+  sillytavern:
+    image: ghcr.io/sillytavern/sillytavern:latest
+    container_name: sillytavern
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      # 让容器内可通过 host.docker.internal 访问 NAS 宿主机代理
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # 若迁移已有酒馆，请把左侧路径替换为你原酒馆的宿主机挂载目录
+      - ./st-data/config:/home/node/app/config
+      - ./st-data/data:/home/node/app/data
+      - ./st-data/plugins:/home/node/app/plugins
+      - ./st-data/extensions:/home/node/app/public/scripts/extensions/third-party
+
+  agy-acp:
+    image: ghcr.io/morecsharp/sillytavern-agy-acp:latest
+    # 如需本地自行构建，注释上面 image 行并取消下面注释：
+    # build: .
+    container_name: agy-acp
+    restart: unless-stopped
+    depends_on:
+      - sillytavern
+    # 共享 sillytavern 网络命名空间，使酒馆内可直接访问 http://127.0.0.1:8770/v1
+    network_mode: "service:sillytavern"
+    environment:
+      # 代理配置（按实际情况修改；若 NAS 走旁路由透明代理可注释掉这三行）：
+      # - 代理跑在 NAS 宿主机上（需开启允许局域网）: http://host.docker.internal:7890
+      # - 代理跑在局域网其他机器/电脑上:             http://192.168.x.x:7890
+      - HTTP_PROXY=http://host.docker.internal:7890
+      - HTTPS_PROXY=http://host.docker.internal:7890
+      - AGY_ACP_PROXY=http://host.docker.internal:7890
+      # 可选调优参数（按需取消注释）
+      # - AGY_ACP_TURN_TIMEOUT_SECONDS=300
+      # - AGY_ACP_IDLE_MINUTES=30
+      # - AGY_ACP_INCLUDE_THOUGHTS=0
+      # - AGY_ACP_KEEP_REROLL_CACHE=0
+    volumes:
+      # 持久化 agy CLI 程序与 Google OAuth 登录凭据
+      - ./agy-home:/root
