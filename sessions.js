@@ -1,4 +1,4 @@
-// ACP 会话池 v1.1.11：单会话直连进程架构（省 40% 内存 & 根治 worker exited -32603）+ hide 滑窗继承 + 动态世界书两阶段提交
+// ACP 会话池 v1.1.12：多锚点楼层指纹（兼容 MoM/喵喵电波 minDepth 摘要压缩与去八股正则）+ @Depth 连续 system 世界书抗误判 + hide 滑窗继承
 import crypto from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
@@ -31,12 +31,19 @@ function sha256Short(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex').slice(0, 16);
 }
 
+function decodeLiteralUnicodeEscapes(text) {
+  return String(text || '').replace(/\\u([0-9a-fA-F]{4})/g, (m, hex) => {
+    const code = parseInt(hex, 16);
+    return code >= 0x20 ? String.fromCharCode(code) : m;
+  });
+}
+
 /**
- * 归一化段落文本以忽略常见动态时间戳/秒数微变，避免因 `{{time}}` 等宏把旧设定误判为新世界书或新消息。
+ * 归一化段落文本以忽略常见动态时间戳/秒数微变与字面量 `\uXXXX` 解码差异，避免因 `{{time}}` 或码点解码正则把旧设定/楼层误判为新内容。
  * @param {string} text
  */
 function normalizeParagraphForFingerprint(text) {
-  return String(text || '')
+  return decodeLiteralUnicodeEscapes(text)
     .replace(/\b\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\b/g, '<DATE>')
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '<TIME>')
     .replace(/\s+/g, ' ')
@@ -44,19 +51,112 @@ function normalizeParagraphForFingerprint(text) {
 }
 
 /**
- * 提取楼层纯正文核心指纹：剥离思维链、折叠面板、代码块状态栏与 HTML/XML 标签，
- * 避免酒馆 `min_depth` 正则（只保留最新一楼状态栏、剥除旧楼层状态栏）在楼层移位或删楼后造成哈希漂移。
+ * 提取 AI 回复楼层的多锚点指纹集合 `{ coreHash, anchors }`：
+ * - 同时索引剥离外围标签后的 `<story>` 纯正文句段指纹，以及剥除 `seeds` 后的 `<meow_FM>` / 摘要块指纹；
+ * - 完美兼容喵喵电波（MoM / 砂糖 V4.6）等预设在刚生成（带 `<prologue>`）、浅楼层（`去八股正则` 删词 + 剥序言）、深楼层（`minDepth: 5` 整段删掉 `<story>` 只留 `<meow_FM>` 摘要）三次形态变换下的同一楼层识别，且跨楼层零碰撞。
  * @param {string} text
+ * @returns {{ coreHash: string, anchors: string[] }}
  */
-function computeCoreNarrativeHash(text) {
-  const stripped = String(text || '')
+function extractFloorAnchors(text) {
+  const decoded = decodeLiteralUnicodeEscapes(text);
+  const anchors = new Set();
+
+  // 1. 提取 `<meow_FM>` 电波摘要锚点（剥除 `seeds:` 以对齐 MoM `minDepth: 5` 伏笔剔除正则）
+  const meowMatch = decoded.match(/<meow_FM\b[^>]*>([\s\S]*?)<\/meow_FM>/i);
+  if (meowMatch) {
+    const withoutSeeds = meowMatch[1]
+      .replace(/seeds[:：][\s\S]*$/i, ' ')
+      .replace(/<[^>]{1,200}>/g, ' ');
+    const mn = normalizeParagraphForFingerprint(withoutSeeds);
+    if (mn.length >= 16) {
+      anchors.add(sha256Short(`meow|${mn.slice(0, 240)}`));
+      const plotMatch = withoutSeeds.match(/plot[:：]\s*([^\r\n]+)/i);
+      const serialMatch = withoutSeeds.match(/serial[:：]\s*([^\s\r\n]+)/i);
+      if (plotMatch) {
+        const serialTag = serialMatch ? serialMatch[1].trim() : '';
+        const plotNorm = normalizeParagraphForFingerprint(plotMatch[1]);
+        if (plotNorm.length >= 10) {
+          anchors.add(sha256Short(`meowp|${serialTag}|${plotNorm.slice(0, 120)}`));
+        }
+      }
+    }
+  }
+
+  // 2. 剥离思维链、序言、小剧场、选项、状态栏、角色表、变量更新、折叠块与代码块，提取纯净叙事核心指纹
+  const stripped = decoded
     .replace(/<think(?:ing)?\b[^>]*>[\s\S]*?<\/think(?:ing)?>/gi, ' ')
+    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, ' ')
+    .replace(/<cot\b[^>]*>[\s\S]*?<\/cot>/gi, ' ')
+    .replace(/<pro[^>]{0,30}>[\s\S]*?<\/pro[^>]{0,30}>/gi, ' ')
+    .replace(/<snow\b[^>]*>[\s\S]*?<\/snow>/gi, ' ')
+    .replace(/<branches\b[^>]*>[\s\S]*?<\/branches>/gi, ' ')
+    .replace(/<xuan\b[^>]*>[\s\S]*?<\/xuan>/gi, ' ')
+    .replace(/<advice\b[^>]*>[\s\S]*?<\/advice>/gi, ' ')
+    .replace(/<seeds\b[^>]*>[\s\S]*?<\/seeds>/gi, ' ')
+    .replace(/<char_date\b[^>]*>[\s\S]*?<\/char_date>/gi, ' ')
+    .replace(/<meow_FM\b[^>]*>[\s\S]*?<\/meow_FM>/gi, ' ')
+    .replace(/<内部团建>[\s\S]*?<\/内部团建>/gi, ' ')
+    .replace(
+      /<(?:状态|动态|StatusBlock|UpdateVariable|finish|disclaimer)\b[^>]*>[\s\S]*?<\/(?:状态|动态|StatusBlock|UpdateVariable|finish|disclaimer)>/gi,
+      ' ',
+    )
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<[^>]{1,200}>/g, ' ');
+
   const normalized = normalizeParagraphForFingerprint(stripped);
-  const basis = normalized.length > 0 ? normalized.slice(0, 240) : normalizeParagraphForFingerprint(text).slice(0, 240);
-  return sha256Short(basis);
+  const basis =
+    normalized.length > 0 ? normalized.slice(0, 240) : normalizeParagraphForFingerprint(decoded).slice(0, 240);
+  const coreHash = sha256Short(basis);
+  anchors.add(coreHash);
+
+  // 3. 从 `<story>` 或纯净正文中抽样首/中/尾代表性长句锚点（抵抗 `去八股正则` 在局部句子删词导致的整段前缀漂移）
+  const storyMatch = decoded.match(/<story\b[^>]*>([\s\S]*?)<\/story>/i);
+  const proseSource = storyMatch
+    ? storyMatch[1]
+        .replace(/<(?:xuan|advice|状态|动态)\b[^>]*>[\s\S]*?<\/(?:xuan|advice|状态|动态)>/gi, ' ')
+        .replace(
+          /^[ \t]*@(?:立绘|章节|地点|场景|背景|登场|退场|离场|人物|情绪|身份|特效|幕字|音乐|BGM|配乐|环境音|背景音|音效|通讯)[^\r\n]*$/gmi,
+          ' ',
+        )
+        .replace(/<[^>]{1,200}>/g, ' ')
+    : stripped;
+  const sentences = proseSource
+    .split(/[。！？!?\r\n]+/)
+    .map((s) => normalizeParagraphForFingerprint(s))
+    .filter((s) => s.length >= 20 && !s.startsWith('@'));
+  if (sentences.length > 0) {
+    const picks = new Set([
+      sentences[0],
+      sentences[Math.floor(sentences.length / 2)],
+      sentences[sentences.length - 1],
+    ]);
+    for (const s of picks) {
+      anchors.add(sha256Short(`sent|${s.slice(0, 96)}`));
+    }
+  }
+
+  return { coreHash, anchors: [...anchors] };
+}
+
+function computeCoreNarrativeHash(text) {
+  return extractFloorAnchors(text).coreHash;
+}
+
+function floorMatchesSet(floor, hashSet) {
+  if (!floor || !hashSet || hashSet.size === 0) return false;
+  if (Array.isArray(floor.anchors) && floor.anchors.length > 0) {
+    return floor.anchors.some((h) => hashSet.has(h));
+  }
+  return Boolean(floor.coreHash && hashSet.has(floor.coreHash));
+}
+
+function anchorsOverlap(anchorsA, anchorsB) {
+  if (!Array.isArray(anchorsA) || !Array.isArray(anchorsB) || anchorsA.length === 0 || anchorsB.length === 0) {
+    return false;
+  }
+  return anchorsA.some((h) => anchorsB.includes(h));
 }
 
 function splitIntoParagraphs(text) {
@@ -243,7 +343,7 @@ function hasPreHistorySystemClusterAt(items, startIdx) {
   for (let k = startIdx; k < items.length && items[k].role === 'system'; k++) {
     count += 1;
     chars += items[k].text.length;
-    if (count >= 2 || chars >= 1200) return true;
+    if ((count >= 2 && chars >= 300) || chars >= 1200) return true;
   }
   return false;
 }
@@ -302,10 +402,18 @@ function markPostHistoryFlags(items, chatStartIdx) {
   const flags = new Array(items.length).fill(false);
   if (chatStartIdx >= items.length) return flags;
 
-  // 1. 查找最后一个「Post-History system 屏障」：chatStartIdx 之后出现的连续 >= 2 条 system，
-  //    且其后不再存在完整的 `user -> assistant -> user` 多轮真实历史交替（避免误伤极罕见的连续两条 @Depth system 世界书）。
+  // 1. 查找真正的「Post-History system 屏障」：chatStartIdx 之后出现的连续 >= 2 条 system（或最末尾 system），
+  //    且其后满足：
+  //    (a) 不再存在 `user -> assistant -> user` 多轮历史交替；
+  //    (b) 不再存在 `assistant -> user` 历史末楼交替（彻底兼容明日方舟 V2.1 等在 @Depth >= 2 插入多条连续 system 世界书的布局）；
+  //    (c) 若前面尚未出现任何 chatHistory `user`（如开启了「去除历史用户消息」正则），其后不得仍有紧跟尾部 system 群的玩家 `user` 消息。
   let postBarrierIdx = -1;
+  let seenUserBefore = items[chatStartIdx]?.role === 'user';
   for (let i = chatStartIdx + 1; i < items.length; i++) {
+    if (items[i].role === 'user') {
+      seenUserBefore = true;
+      continue;
+    }
     if (items[i].role !== 'system') continue;
     let runEnd = i;
     while (runEnd + 1 < items.length && items[runEnd + 1].role === 'system') {
@@ -314,22 +422,46 @@ function markPostHistoryFlags(items, chatStartIdx) {
     const runLen = runEnd - i + 1;
     const isAtVeryTail = runEnd === items.length - 1;
     if (runLen >= 2 || isAtVeryTail) {
-      // 检查屏障之后是否还有「user 后跟一段长历史 assistant 再跟 user」的真实楼层特征
-      let hasAlternatingChatAfter = false;
+      let hasChatFloorPairAfter = false;
       let seenUserAfter = false;
+      let seenAsstAfter = false;
       let seenAsstAfterUser = false;
       for (let m = runEnd + 1; m < items.length; m++) {
         if (items[m].role === 'user') {
-          if (seenAsstAfterUser) {
-            hasAlternatingChatAfter = true;
+          if (seenAsstAfter || seenAsstAfterUser) {
+            hasChatFloorPairAfter = true;
             break;
           }
           seenUserAfter = true;
-        } else if (items[m].role === 'assistant' && seenUserAfter) {
-          seenAsstAfterUser = true;
+        } else if (items[m].role === 'assistant') {
+          seenAsstAfter = true;
+          if (seenUserAfter) {
+            seenAsstAfterUser = true;
+          }
         }
       }
-      if (!hasAlternatingChatAfter) {
+
+      let hasMainSystemBarrierAfterSingleUser = false;
+      if (!hasChatFloorPairAfter && seenUserAfter && !seenAsstAfter) {
+        let sawUser = false;
+        for (let m = runEnd + 1; m < items.length; m++) {
+          if (items[m].role === 'user') {
+            sawUser = true;
+          } else if (sawUser && items[m].role === 'system') {
+            const nextIsSys = m + 1 < items.length && items[m + 1].role === 'system';
+            const sysAtTail = m === items.length - 1;
+            if (
+              (!seenUserBefore && (nextIsSys || sysAtTail)) ||
+              (nextIsSys && m + 2 < items.length && items[m + 2].role === 'system')
+            ) {
+              hasMainSystemBarrierAfterSingleUser = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!hasChatFloorPairAfter && !hasMainSystemBarrierAfterSingleUser) {
         postBarrierIdx = i;
         break;
       }
@@ -343,30 +475,38 @@ function markPostHistoryFlags(items, chatStartIdx) {
     }
   }
 
-  // 2. 识别无 system 屏障但直接跟在 chatHistory 末尾的「连续 >= 2 条 assistant 思维链/格式块」（如糖糖公司 V4.5）
-  for (let i = chatStartIdx + 1; i < items.length; i++) {
-    if (flags[i] || items[i].role !== 'assistant') continue;
-    let asstRunEnd = i;
-    while (asstRunEnd + 1 < items.length && items[asstRunEnd + 1].role === 'assistant') {
-      asstRunEnd += 1;
-    }
-    if (asstRunEnd > i) {
-      // 检查该连续 assistant 块之后是否不再有其他非连续的历史 assistant 回复
-      let hasLaterSingleAsst = false;
-      for (let m = asstRunEnd + 1; m < items.length; m++) {
-        if (items[m].role === 'assistant' && !flags[m]) {
-          hasLaterSingleAsst = true;
+  // 2. 仅当无 system 屏障（postBarrierIdx < 0）时，识别直接跟在 chatHistory 玩家消息末尾的「连续 >= 2 条 assistant 思维链/格式块」（如糖糖公司 V4.5）；
+  //    要求前面已出现过至少一条 chatHistory user 消息，防止误伤「去除历史用户消息」正则产生的连续历史 assistant 楼层。
+  if (postBarrierIdx < 0) {
+    let seenChatUser = items[chatStartIdx]?.role === 'user';
+    for (let i = chatStartIdx + 1; i < items.length; i++) {
+      if (flags[i]) continue;
+      if (items[i].role === 'user') {
+        seenChatUser = true;
+        continue;
+      }
+      if (items[i].role !== 'assistant') continue;
+      let asstRunEnd = i;
+      while (asstRunEnd + 1 < items.length && items[asstRunEnd + 1].role === 'assistant') {
+        asstRunEnd += 1;
+      }
+      if (asstRunEnd > i && seenChatUser) {
+        let hasLaterSingleAsst = false;
+        for (let m = asstRunEnd + 1; m < items.length; m++) {
+          if (items[m].role === 'assistant' && !flags[m]) {
+            hasLaterSingleAsst = true;
+            break;
+          }
+        }
+        if (!hasLaterSingleAsst) {
+          for (let m = i; m < items.length; m++) {
+            flags[m] = true;
+          }
           break;
         }
       }
-      if (!hasLaterSingleAsst) {
-        for (let m = i; m < items.length; m++) {
-          flags[m] = true;
-        }
-        break;
-      }
+      i = asstRunEnd;
     }
-    i = asstRunEnd;
   }
 
   // 3. 最末尾若以 assistant 结尾（其后没有任何 user 消息），且前面已有至少一条 user 消息，则必为尾部预填（Prefill）
@@ -495,8 +635,8 @@ export function analyzeMessages(messages) {
     });
 
     if (i >= chatStartIdx && !isPost && item.role === 'assistant') {
-      const coreHash = computeCoreNarrativeHash(item.text);
-      chatAssistants.push({ hash, coreHash });
+      const { coreHash, anchors } = extractFloorAnchors(item.text);
+      chatAssistants.push({ hash, coreHash, anchors });
       chatAssistantHashes.push(hash);
     }
 
@@ -561,6 +701,8 @@ export function analyzeMessages(messages) {
       chatAssistantHashes.length > 0 ? chatAssistantHashes[chatAssistantHashes.length - 1] : null,
     lastChatAssistantCoreHash:
       chatAssistants.length > 0 ? chatAssistants[chatAssistants.length - 1].coreHash : null,
+    lastChatAssistantAnchors:
+      chatAssistants.length > 0 ? chatAssistants[chatAssistants.length - 1].anchors : [],
     nonSystemSeq,
     isSingleMergedUserMessage,
   };
@@ -580,6 +722,18 @@ export function didTimelineAdvance(entry, analyzed, siblingKnownCores = null) {
   const currAsst = Array.isArray(analyzed.chatAssistants) ? analyzed.chatAssistants : [];
   const prevCount = entry.lastChatAssistantCount ?? 0;
   const prevLastCore = entry.lastChatAssistantCoreHash ?? null;
+  const prevLastAnchors =
+    Array.isArray(entry.lastChatAssistantAnchors) && entry.lastChatAssistantAnchors.length > 0
+      ? entry.lastChatAssistantAnchors
+      : prevLastCore
+        ? [prevLastCore]
+        : [];
+  const lastGenAnchors =
+    Array.isArray(entry.lastGeneratedReplyAnchors) && entry.lastGeneratedReplyAnchors.length > 0
+      ? entry.lastGeneratedReplyAnchors
+      : entry.lastGeneratedReplyCoreHash
+        ? [entry.lastGeneratedReplyCoreHash]
+        : [];
 
   if (currAsst.length === 0) {
     return false;
@@ -593,25 +747,35 @@ export function didTimelineAdvance(entry, analyzed, siblingKnownCores = null) {
   const seenFull = entry.seenChatAssistantHashes;
   const seenCore = entry.seenChatAssistantCoreHashes;
   const isAlreadySeenFloor =
-    Boolean(seenFull?.has(currLast.hash)) || Boolean(seenCore?.has(currLast.coreHash));
+    Boolean(seenFull?.has(currLast.hash)) || floorMatchesSet(currLast, seenCore);
+
+  const floorMatchesPrevLast = (floor) =>
+    Boolean(floor) &&
+    (anchorsOverlap(floor.anchors || [floor.coreHash], prevLastAnchors) ||
+      (prevLastCore && floor.coreHash === prevLastCore));
+
+  const floorMatchesLastGen = (floor) =>
+    Boolean(floor) &&
+    lastGenAnchors.length > 0 &&
+    anchorsOverlap(floor.anchors || [floor.coreHash], lastGenAnchors);
 
   const matchesCrossModelReturn = () => {
-    if (!entry.lastGeneratedReplyCoreHash || !siblingKnownCores || siblingKnownCores.size === 0) {
+    if (lastGenAnchors.length === 0 || !siblingKnownCores || siblingKnownCores.size === 0) {
       return false;
     }
-    const ownReplyIdx = currAsst.findIndex((a) => a.coreHash === entry.lastGeneratedReplyCoreHash);
+    const ownReplyIdx = currAsst.findIndex((a) => floorMatchesLastGen(a));
     if (ownReplyIdx < 0 || ownReplyIdx >= currAsst.length - 1) {
       return false;
     }
     const trailing = currAsst.slice(ownReplyIdx + 1);
-    return trailing.every((a) => siblingKnownCores.has(a.coreHash));
+    return trailing.every((a) => floorMatchesSet(a, siblingKnownCores));
   };
 
   if (currAsst.length > prevCount) {
     // 楼层数增长（常规续聊 N -> N+1）：校验上一轮末尾楼层仍完好保留在原位、倒数第二位或副模型救场衔接链上
-    if (prevCount > 0 && prevLastCore) {
-      const atPrevSlot = currAsst[prevCount - 1]?.coreHash === prevLastCore;
-      const atSecondLast = currAsst[currAsst.length - 2]?.coreHash === prevLastCore;
+    if (prevCount > 0 && prevLastAnchors.length > 0) {
+      const atPrevSlot = floorMatchesPrevLast(currAsst[prevCount - 1]);
+      const atSecondLast = floorMatchesPrevLast(currAsst[currAsst.length - 2]);
       if (!atPrevSlot && !atSecondLast && !matchesCrossModelReturn()) {
         return false;
       }
@@ -624,19 +788,15 @@ export function didTimelineAdvance(entry, analyzed, siblingKnownCores = null) {
   }
 
   // 楼层数未增长（currAsst.length <= prevCount）：
-  // 合法推进场景是 `hide` 插件（单楼滑窗或自动总结后批量隐藏早期旧楼层）同时底部新增了最新回复
+  // 合法推进场景是 `hide` 插件 / 远楼层正则滑窗（或自动总结后批量隐藏早期旧楼层）同时底部新增了最新回复
   if (isAlreadySeenFloor) {
     return false;
   }
-  if (prevCount > 0 && prevLastCore) {
-    if (currAsst.length >= 2 && currAsst[currAsst.length - 2]?.coreHash === prevLastCore) {
+  if (prevCount > 0 && prevLastAnchors.length > 0) {
+    if (currAsst.length >= 2 && floorMatchesPrevLast(currAsst[currAsst.length - 2])) {
       return true;
     }
-    if (
-      currAsst.length === 1 &&
-      entry.lastGeneratedReplyCoreHash &&
-      currAsst[0]?.coreHash === entry.lastGeneratedReplyCoreHash
-    ) {
+    if (currAsst.length === 1 && floorMatchesLastGen(currAsst[0])) {
       return true;
     }
     if (matchesCrossModelReturn()) {
@@ -735,10 +895,10 @@ export function resolveReusedTurnDelta(entry, analyzed) {
   for (let i = 0; i < delta.length; i++) {
     if (delta[i].role === 'assistant' && !delta[i].isPostHistory && !delta[i].isPreHistory) {
       chatAsstIndicesInDelta.push(i);
-      const itemCoreHash = computeCoreNarrativeHash(delta[i].text);
+      const { anchors } = extractFloorAnchors(delta[i].text);
       const alreadySeen =
         Boolean(entry.seenChatAssistantHashes?.has(delta[i].hash)) ||
-        Boolean(entry.seenChatAssistantCoreHashes?.has(itemCoreHash));
+        anchors.some((h) => entry.seenChatAssistantCoreHashes?.has(h));
       if (!alreadySeen) {
         unseenChatAsstIndicesInDelta.push(i);
       }
@@ -1265,11 +1425,21 @@ export class SessionPool {
           group.knownCores.add(h);
         }
       }
-      if (entry.lastChatAssistantCoreHash) {
+      if (Array.isArray(entry.lastChatAssistantAnchors)) {
+        for (const h of entry.lastChatAssistantAnchors) {
+          group.knownCores.add(h);
+          group.lastAsstCores.add(h);
+        }
+      } else if (entry.lastChatAssistantCoreHash) {
         group.knownCores.add(entry.lastChatAssistantCoreHash);
         group.lastAsstCores.add(entry.lastChatAssistantCoreHash);
       }
-      if (entry.lastGeneratedReplyCoreHash) {
+      if (Array.isArray(entry.lastGeneratedReplyAnchors)) {
+        for (const h of entry.lastGeneratedReplyAnchors) {
+          group.knownCores.add(h);
+          group.lastGenCores.add(h);
+        }
+      } else if (entry.lastGeneratedReplyCoreHash) {
         group.knownCores.add(entry.lastGeneratedReplyCoreHash);
         group.lastGenCores.add(entry.lastGeneratedReplyCoreHash);
       }
@@ -1283,30 +1453,30 @@ export class SessionPool {
     let bestActiveAt = -1;
 
     for (const [candidateKey, group] of candidates) {
-      // 1) 正向滑窗推进：前 N-1 层全部属于已知楼层（末尾第 N 层为刚生成的新楼层）
+      // 1) 正向滑窗推进：前 N-1 层全部在已知多锚点集合中有交集（末尾第 N 层为刚生成的新楼层）
       const forwardMatch =
-        currAsst.length >= 2 && currAsst.slice(0, -1).every((a) => group.knownCores.has(a.coreHash));
+        currAsst.length >= 2 && currAsst.slice(0, -1).every((a) => floorMatchesSet(a, group.knownCores));
       // 2) 反向滑窗回退（删掉底部楼层后 hide 重新露出顶部更早旧楼层）、重 Roll 或单楼滑窗：
       //    从首个命中的已知楼层起直至最末尾楼层构成连续非空已知后缀（同时杜绝同卡分叉分支 [A1, B2, B3] 误匹配）
-      const firstKnownIdx = currAsst.findIndex((a) => group.knownCores.has(a.coreHash));
+      const firstKnownIdx = currAsst.findIndex((a) => floorMatchesSet(a, group.knownCores));
       const backwardSuffixMatch =
-        firstKnownIdx >= 0 && currAsst.slice(firstKnownIdx).every((a) => group.knownCores.has(a.coreHash));
+        firstKnownIdx >= 0 && currAsst.slice(firstKnownIdx).every((a) => floorMatchesSet(a, group.knownCores));
 
       if (!forwardMatch && !backwardSuffixMatch) continue;
 
       let matchedCount = 0;
       for (const a of currAsst) {
-        if (group.knownCores.has(a.coreHash)) {
+        if (floorMatchesSet(a, group.knownCores)) {
           matchedCount += 1;
         }
       }
       const lastFloor = currAsst[currAsst.length - 1];
       const secondLastFloor = currAsst.length >= 2 ? currAsst[currAsst.length - 2] : null;
       let score = matchedCount * 10;
-      if (group.lastGenCores.has(lastFloor.coreHash)) {
+      if (floorMatchesSet(lastFloor, group.lastGenCores)) {
         score += 5;
       }
-      if (secondLastFloor && group.lastAsstCores.has(secondLastFloor.coreHash)) {
+      if (secondLastFloor && floorMatchesSet(secondLastFloor, group.lastAsstCores)) {
         score += 3;
       }
 
@@ -1346,7 +1516,11 @@ export class SessionPool {
           out.add(h);
         }
       }
-      if (entry.lastGeneratedReplyCoreHash) {
+      if (Array.isArray(entry.lastGeneratedReplyAnchors)) {
+        for (const h of entry.lastGeneratedReplyAnchors) {
+          out.add(h);
+        }
+      } else if (entry.lastGeneratedReplyCoreHash) {
         out.add(entry.lastGeneratedReplyCoreHash);
       }
     }
@@ -1688,9 +1862,13 @@ export class SessionPool {
         priorUserCountAtLastTurn: 0,
         lastChatAssistantCount: analyzed.chatAssistants.length,
         lastChatAssistantCoreHash: analyzed.lastChatAssistantCoreHash,
+        lastChatAssistantAnchors: [...(analyzed.lastChatAssistantAnchors || [])],
         lastGeneratedReplyCoreHash: null,
+        lastGeneratedReplyAnchors: [],
         seenChatAssistantHashes: new Set(analyzed.chatAssistantHashes),
-        seenChatAssistantCoreHashes: new Set(analyzed.chatAssistants.map((a) => a.coreHash)),
+        seenChatAssistantCoreHashes: new Set(
+          analyzed.chatAssistants.flatMap((a) => a.anchors || [a.coreHash]),
+        ),
         hasCompletedAnyTurn: false,
         lastTurnWasAborted: false,
         justRebuiltForLargeWorldbook: rebuiltForLargeWorldbook,
@@ -1868,19 +2046,26 @@ export class SessionPool {
         entry.lastTurnWasAborted = wasAborted || !producedNonEmptyReply;
         entry.lastChatAssistantCount = analyzed.chatAssistants.length;
         entry.lastChatAssistantCoreHash = analyzed.lastChatAssistantCoreHash;
+        entry.lastChatAssistantAnchors = [...(analyzed.lastChatAssistantAnchors || [])];
         let lineage = this.chatLineageCores.get(chatKey);
         if (!lineage) {
           lineage = new Set();
           this.chatLineageCores.set(chatKey, lineage);
         }
         if (producedNonEmptyReply) {
-          entry.lastGeneratedReplyCoreHash = computeCoreNarrativeHash(turnResult.text);
-          lineage.add(entry.lastGeneratedReplyCoreHash);
+          const gen = extractFloorAnchors(turnResult.text);
+          entry.lastGeneratedReplyCoreHash = gen.coreHash;
+          entry.lastGeneratedReplyAnchors = gen.anchors;
+          for (const h of gen.anchors) {
+            lineage.add(h);
+          }
         }
         for (const a of analyzed.chatAssistants) {
           entry.seenChatAssistantHashes.add(a.hash);
-          entry.seenChatAssistantCoreHashes.add(a.coreHash);
-          lineage.add(a.coreHash);
+          for (const h of a.anchors || [a.coreHash]) {
+            entry.seenChatAssistantCoreHashes.add(h);
+            lineage.add(h);
+          }
         }
         entry.lastPlayerUserText = effectivePlayerUserText;
         entry.lastPromptBodyText = promptBodyText;
