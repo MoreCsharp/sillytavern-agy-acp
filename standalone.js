@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 独立桥接模式 v1.1.12（专为安卓 Termux 本地桥接 Tavo / OMate / ChatterUI / 酒馆 与 Docker 宿主机设计）：
+// 独立桥接模式 v1.1.12-enhanced.1（特殊增强版：专为安卓 Termux 本地桥接 Tavo / OMate / ChatterUI / 酒馆 与 Docker 宿主机设计）：
 // 强制仅监听本机回环 127.0.0.1:8770：
 // - OpenAI 兼容端点：http://127.0.0.1:8770/v1
 // - 手机/桌面本地可视化控制台：http://127.0.0.1:8770/ （支持浏览器「添加到主屏幕」作为本地 App 使用）
@@ -18,9 +18,11 @@ import {
   normalizeProxyUrl,
 } from './acp.js';
 import { createBridgeServer } from './bridge.js';
+import { DEFAULT_ENHANCED_CONFIG, normalizeEnhancedConfig } from './enhanced.js';
 import { SessionPool } from './sessions.js';
 
-const VERSION = '1.1.12';
+const VERSION = '1.1.12-enhanced.1';
+const EDITION = 'enhanced';
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LOG_FILE = path.join(ROOT_DIR, 'agy-acp.log');
 const CONFIG_FILE = path.join(ROOT_DIR, 'runtime-config.json');
@@ -37,6 +39,16 @@ const DEFAULT_KEEP_REROLL_CACHE = process.env.AGY_ACP_KEEP_REROLL_CACHE === '1';
 const DEFAULT_AUTO_REBUILD = process.env.AGY_ACP_AUTO_REBUILD === '1';
 const DEFAULT_WORLDBOOK_DELTA = process.env.AGY_ACP_WORLDBOOK_DELTA !== '0';
 const DEFAULT_PROXY_URL = normalizeProxyUrl(process.env.AGY_ACP_PROXY || '');
+const DEFAULT_ENHANCED_ENV = normalizeEnhancedConfig(
+  {
+    promptMode: process.env.AGY_ACP_PROMPT_MODE || DEFAULT_ENHANCED_CONFIG.promptMode,
+    sanitizeLegacyJailbreaks: process.env.AGY_ACP_SANITIZE_LEGACY !== '0',
+    bopomofoFilter: process.env.AGY_ACP_BOPOMOFO === '1',
+    promptPaddingEnabled: process.env.AGY_ACP_PADDING === '1',
+    promptPaddingChars: Number(process.env.AGY_ACP_PADDING_CHARS || DEFAULT_ENHANCED_CONFIG.promptPaddingChars),
+  },
+  DEFAULT_ENHANCED_CONFIG,
+);
 const HEARTBEAT_MS = Math.max(5, Number(process.env.AGY_ACP_HEARTBEAT_SECONDS || 10)) * 1000;
 
 const QUOTA_AUTO_TTL_MS = 5 * 60 * 1000;
@@ -65,6 +77,14 @@ function savePersistedConfig(cfg) {
       autoRebuildOnEdit: cfg.autoRebuildOnEdit,
       injectWorldbookDelta: cfg.injectWorldbookDelta,
       proxyUrl: cfg.proxyUrl,
+      promptMode: cfg.promptMode,
+      sanitizeLegacyJailbreaks: cfg.sanitizeLegacyJailbreaks,
+      bopomofoFilter: cfg.bopomofoFilter,
+      bopomofoCustomWords: cfg.bopomofoCustomWords,
+      promptPaddingEnabled: cfg.promptPaddingEnabled,
+      promptPaddingChars: cfg.promptPaddingChars,
+      promptPaddingCustomText: cfg.promptPaddingCustomText,
+      customAgentExtraPrompt: cfg.customAgentExtraPrompt,
     };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(payload, null, 2) + '\n', 'utf8');
   } catch (err) {
@@ -73,6 +93,7 @@ function savePersistedConfig(cfg) {
 }
 
 const savedCfg = loadPersistedConfig();
+const initialEnhancedCfg = normalizeEnhancedConfig(savedCfg, DEFAULT_ENHANCED_ENV);
 let runtimeConfig = {
   turnTimeoutSeconds:
     typeof savedCfg.turnTimeoutSeconds === 'number' && Number.isFinite(savedCfg.turnTimeoutSeconds)
@@ -93,6 +114,7 @@ let runtimeConfig = {
       ? savedCfg.injectWorldbookDelta
       : DEFAULT_WORLDBOOK_DELTA,
   proxyUrl: DEFAULT_PROXY_URL || normalizeProxyUrl(savedCfg.proxyUrl || ''),
+  ...initialEnhancedCfg,
   heartbeatSeconds: Math.round(HEARTBEAT_MS / 1000),
 };
 
@@ -151,6 +173,7 @@ const sessionPool = new SessionPool({
   autoRebuildOnEdit: runtimeConfig.autoRebuildOnEdit,
   injectWorldbookDelta: runtimeConfig.injectWorldbookDelta,
   proxyUrl: runtimeConfig.proxyUrl,
+  enhancedConfig: runtimeConfig,
   useSandbox: !isAndroidPlatform(),
   log,
 });
@@ -182,6 +205,9 @@ function applyConfigPatch(body = {}) {
     runtimeConfig.proxyUrl = normalizeProxyUrl(body.proxyUrl);
   }
 
+  const nextEnhanced = normalizeEnhancedConfig(body, runtimeConfig);
+  Object.assign(runtimeConfig, nextEnhanced);
+
   sessionPool.updateConfig({
     turnTimeoutSeconds: runtimeConfig.turnTimeoutSeconds,
     includeThoughts: runtimeConfig.includeThoughts,
@@ -190,6 +216,7 @@ function applyConfigPatch(body = {}) {
     autoRebuildOnEdit: runtimeConfig.autoRebuildOnEdit,
     injectWorldbookDelta: runtimeConfig.injectWorldbookDelta,
     proxyUrl: runtimeConfig.proxyUrl,
+    enhancedConfig: nextEnhanced,
   });
 
   savePersistedConfig(runtimeConfig);
@@ -218,6 +245,7 @@ const bridge = createBridgeServer({
   }),
   dashboardOptions: {
     version: VERSION,
+    edition: EDITION,
     getConfig: () => ({ ...runtimeConfig }),
     updateConfig: applyConfigPatch,
     getQuota: getQuotaSnapshot,

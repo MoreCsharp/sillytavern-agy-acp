@@ -119,6 +119,30 @@ function buildDashboardHtml(version, host, port) {
       color: var(--ok);
     }
     .badge.tier { background: rgba(77, 163, 255, 0.16); color: var(--accent); }
+    .badge.enhanced { background: rgba(168, 85, 247, 0.22); color: #d8b4fe; }
+    .badge.risk { background: rgba(255, 93, 93, 0.24); color: #ffb3b3; }
+    .danger-banner {
+      background: rgba(255, 93, 93, 0.14);
+      border: 1px solid rgba(255, 93, 93, 0.55);
+      color: #ffc2c2;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.55;
+      margin: 8px 0 10px;
+    }
+    .field select, .field textarea {
+      width: 100%;
+      margin-top: 5px;
+      padding: 9px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--card-border);
+      background: #0e131b;
+      color: var(--text);
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .field textarea { min-height: 68px; resize: vertical; }
     .muted { color: var(--muted); font-size: 12px; }
     .section-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
     .copy-row {
@@ -231,6 +255,7 @@ function buildDashboardHtml(version, host, port) {
         <div class="title">
           <span>AGY ACP 本地桥接</span>
           <span class="badge" id="st-badge">在线 v${version}</span>
+          <span class="badge enhanced">特殊增强版</span>
           <span class="badge tier" id="tier-badge" style="display:none;"></span>
         </div>
         <button class="btn" id="btn-refresh">刷新</button>
@@ -328,7 +353,54 @@ function buildDashboardHtml(version, host, port) {
         <div class="muted">可选：AGY 子进程代理地址（未开全局 VPN/TUN 时填，如 127.0.0.1:7890 或 socks5://127.0.0.1:10808）</div>
         <input type="text" id="cfg-proxy" placeholder="留空则直连 / 跟随系统 TUN" />
       </div>
-      <button class="btn primary" id="btn-save-cfg" style="width:100%;">保存并应用设置</button>
+      <button class="btn primary" id="btn-save-cfg" style="width:100%;">保存并应用全部设置</button>
+    </div>
+
+    <div class="card">
+      <div class="section-title">
+        <span>特殊增强版控制（破甲 / 注音 / 固定缓冲填充）</span>
+        <span class="badge enhanced">单会话隔离</span>
+      </div>
+      <div class="muted" style="margin-bottom:8px;">
+        仅写入单会话隔离目录 workspaces/，绝不修改全局 ~/.gemini/config/。调整以下选项后，下一轮自动重建会话立即生效。
+      </div>
+      <div class="field">
+        <div class="muted">提示词注入模式</div>
+        <select id="cfg-prompt-mode">
+          <option value="standard">官方原版安全模式（默认 · 最低风控）</option>
+          <option value="skill">工作区 Skill 增强模式（保留官方 Agent · 低风控）</option>
+          <option value="custom_agent">自定义主 Agent 模式（高封号风险 · 仅限测试小号）</option>
+        </select>
+      </div>
+      <div class="danger-banner" id="cfg-agent-risk" style="display:none;">
+        <strong>高封号风险警告：</strong>自定义主 Agent 模式通过 --agent 剥离官方默认编程提示词（模板经 123333 授权基于 exp.md 去猫娘改编）。社区已有多起配合桥接 2 天内封号/限权案例，严禁使用主力号，仅限测试小号并风险自担！
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="cfg-sanitize-legacy" checked /> 自动清洗冲突旧破限词（[Reset Role] 等，防 Model unavailable 死循环）</label>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="cfg-bopomofo" /> 开启出站敏感词台湾注音化（自动保护 &lt;update&gt; / &lt;meow_FM&gt; / HTML 标签）</label>
+      </div>
+      <div class="field">
+        <div class="muted">自定义注音扩展词条（可选，逗号或换行分隔，支持「词」或「原词=替换」）</div>
+        <textarea id="cfg-bopomofo-words" placeholder="留空仅使用内置高频敏感词表"></textarea>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="cfg-padding-enabled" /> 开启首轮固定上下文缓冲填充（确定性前缀，续聊不破缓存）</label>
+      </div>
+      <div class="field">
+        <div class="muted">缓冲填充目标字数（500 ~ 20000，默认 3000）</div>
+        <input type="number" id="cfg-padding-chars" min="500" max="20000" value="3000" />
+      </div>
+      <div class="field">
+        <div class="muted">自定义缓冲填充文本（可选；留空自动使用内置原创中性科普散文）</div>
+        <textarea id="cfg-padding-custom" placeholder="留空自动使用内置原创科普散文"></textarea>
+      </div>
+      <div class="field">
+        <div class="muted">Skill / 自定义主 Agent 附加指令（可选）</div>
+        <textarea id="cfg-agent-extra" placeholder="留空使用内置通用去猫娘 RP 模板"></textarea>
+      </div>
+      <button class="btn primary" id="btn-save-enhanced" style="width:100%;">保存并应用增强设置</button>
     </div>
   </div>
 
@@ -425,12 +497,16 @@ function buildDashboardHtml(version, host, port) {
         } else {
           sBox.innerHTML = sessions
             .map(
-              (s) =>
-                '<div class="session-item">' +
-                '<div><strong>' + esc(s.model || s.modelFamily || 'default') + '</strong> · 轮次 ' + esc(s.turnCount) +
-                (s.busy ? ' · <span style="color:#4da3ff">生成中</span>' : '') +
-                '<div class="muted">会话 ' + esc(String(s.chatKey).slice(0, 10)) + '</div></div>' +
-                '<button class="btn danger" data-kill="' + esc(s.laneKey || s.chatKey) + '">关闭</button></div>',
+              (s) => {
+                const mLabel = s.promptMode === 'custom_agent' ? '自定义Agent' : s.promptMode === 'skill' ? 'Skill' : '原版';
+                return (
+                  '<div class="session-item">' +
+                  '<div><strong>' + esc(s.model || s.modelFamily || 'default') + '</strong> · ' + esc(mLabel) + ' · 轮次 ' + esc(s.turnCount) +
+                  (s.busy ? ' · <span style="color:#4da3ff">生成中</span>' : '') +
+                  '<div class="muted">会话 ' + esc(String(s.chatKey).slice(0, 10)) + '</div></div>' +
+                  '<button class="btn danger" data-kill="' + esc(s.laneKey || s.chatKey) + '">关闭</button></div>'
+                );
+              },
             )
             .join('');
           sBox.querySelectorAll('[data-kill]').forEach((b) => {
@@ -462,6 +538,17 @@ function buildDashboardHtml(version, host, port) {
           document.getElementById('cfg-inline-err').checked = cfg.inlineErrors !== false;
           document.getElementById('cfg-timeout').value = String(cfg.turnTimeoutSeconds || 300);
           document.getElementById('cfg-proxy').value = cfg.proxyUrl || '';
+          const modeVal = cfg.promptMode || 'standard';
+          prevPromptMode = modeVal;
+          document.getElementById('cfg-prompt-mode').value = modeVal;
+          document.getElementById('cfg-agent-risk').style.display = modeVal === 'custom_agent' ? 'block' : 'none';
+          document.getElementById('cfg-sanitize-legacy').checked = cfg.sanitizeLegacyJailbreaks !== false;
+          document.getElementById('cfg-bopomofo').checked = Boolean(cfg.bopomofoFilter);
+          document.getElementById('cfg-bopomofo-words').value = cfg.bopomofoCustomWords || '';
+          document.getElementById('cfg-padding-enabled').checked = Boolean(cfg.promptPaddingEnabled);
+          document.getElementById('cfg-padding-chars').value = String(cfg.promptPaddingChars || 3000);
+          document.getElementById('cfg-padding-custom').value = cfg.promptPaddingCustomText || '';
+          document.getElementById('cfg-agent-extra').value = cfg.customAgentExtraPrompt || '';
         }
       } catch (e) {
         document.getElementById('st-badge').textContent = '连接断开';
@@ -517,7 +604,23 @@ function buildDashboardHtml(version, host, port) {
       showToast('已重置全部活跃会话');
       loadStatus();
     });
-    document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+    let prevPromptMode = 'standard';
+    document.getElementById('cfg-prompt-mode').addEventListener('change', (e) => {
+      const next = e.target.value;
+      if (next === 'custom_agent' && prevPromptMode !== 'custom_agent') {
+        const ok = window.confirm(
+          '高封号风险警告：自定义主 Agent 会剥离官方默认编程提示词，社区已有多起配合桥接 2 天内封号/限权案例。请仅使用测试小号并自担风险。确认开启吗？',
+        );
+        if (!ok) {
+          e.target.value = prevPromptMode;
+          return;
+        }
+      }
+      prevPromptMode = next;
+      document.getElementById('cfg-agent-risk').style.display = next === 'custom_agent' ? 'block' : 'none';
+    });
+
+    async function saveAllConfig() {
       const payload = {
         autoRebuildOnRewind: document.getElementById('cfg-rewind').checked,
         keepCacheOnReroll: document.getElementById('cfg-reroll-cache').checked,
@@ -526,6 +629,14 @@ function buildDashboardHtml(version, host, port) {
         inlineErrors: document.getElementById('cfg-inline-err').checked,
         turnTimeoutSeconds: Number(document.getElementById('cfg-timeout').value || 300),
         proxyUrl: document.getElementById('cfg-proxy').value.trim(),
+        promptMode: document.getElementById('cfg-prompt-mode').value,
+        sanitizeLegacyJailbreaks: document.getElementById('cfg-sanitize-legacy').checked,
+        bopomofoFilter: document.getElementById('cfg-bopomofo').checked,
+        bopomofoCustomWords: document.getElementById('cfg-bopomofo-words').value,
+        promptPaddingEnabled: document.getElementById('cfg-padding-enabled').checked,
+        promptPaddingChars: Number(document.getElementById('cfg-padding-chars').value || 3000),
+        promptPaddingCustomText: document.getElementById('cfg-padding-custom').value,
+        customAgentExtraPrompt: document.getElementById('cfg-agent-extra').value,
       };
       const res = await fetch('/dashboard/api/config', {
         method: 'POST',
@@ -533,13 +644,16 @@ function buildDashboardHtml(version, host, port) {
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        showToast('设置已保存并生效');
+        prevPromptMode = payload.promptMode;
+        showToast('全部设置已保存并生效');
         formLoadedOnce = false;
         loadStatus();
       } else {
         showToast('保存失败');
       }
-    });
+    }
+    document.getElementById('btn-save-cfg').addEventListener('click', saveAllConfig);
+    document.getElementById('btn-save-enhanced').addEventListener('click', saveAllConfig);
 
     loadStatus();
     loadQuota(false);
@@ -564,6 +678,7 @@ function buildDashboardHtml(version, host, port) {
  */
 export function createDashboardHandler({
   version,
+  edition = 'enhanced',
   host,
   port,
   sessionPool,
@@ -606,6 +721,7 @@ export function createDashboardHandler({
       sendJson(res, 200, {
         ok: true,
         version,
+        edition,
         host,
         port,
         tier: poolStats.tier || null,

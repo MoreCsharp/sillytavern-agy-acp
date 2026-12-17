@@ -443,6 +443,7 @@ export class AcpClient extends EventEmitter {
    * @param {string} [options.agyPath]
    * @param {string} options.cwd
    * @param {string} [options.chatKey]
+   * @param {string} [options.agentName]
    * @param {boolean} [options.includeThoughts]
    * @param {boolean} [options.useSandbox]
    * @param {(level: string, event: string, meta?: object) => void} [options.log]
@@ -452,6 +453,7 @@ export class AcpClient extends EventEmitter {
     this.agyPath = options.agyPath || DEFAULT_AGY_PATH;
     this.cwd = options.cwd;
     this.chatKey = options.chatKey || 'unknown';
+    this.agentName = typeof options.agentName === 'string' ? options.agentName.trim() : '';
     this.includeThoughts = Boolean(options.includeThoughts);
     this.useSandbox = options.useSandbox !== false;
     this.proxyUrl = normalizeProxyUrl(options.proxyUrl || '');
@@ -499,6 +501,9 @@ export class AcpClient extends EventEmitter {
     if (this.useSandbox) {
       args.push('--sandbox');
     }
+    if (this.agentName) {
+      args.push('--agent', this.agentName);
+    }
 
     this.child = spawn(this.agyPath, args, {
       cwd: this.cwd,
@@ -512,6 +517,7 @@ export class AcpClient extends EventEmitter {
       chatKey: this.chatKey,
       pid,
       args,
+      agentName: this.agentName || null,
       hasCustomProxy: Boolean(this.proxyUrl),
     });
 

@@ -262,6 +262,14 @@ export function humanizeAgyError(err) {
     );
   }
 
+  if (/unknown\s+agent|agent\s+not\s+found|invalid\s+agent/i.test(combined)) {
+    return (
+      '[AGY 提示：自定义 Agent 加载失败]\n' +
+      '当前 agy CLI 未能识别隔离工作区的自定义主 Agent（可能与本机 agy 版本不兼容）。建议在增强面板暂时切回「工作区 Skill 模式」或「官方原版模式」后重试。' +
+      rawSuffix
+    );
+  }
+
   if (/model.*(not found|invalid|unknown|unsupported)|invalid model|unknown model/i.test(combined)) {
     return (
       '[AGY 提示：模型名称填错了]\n' +
@@ -372,7 +380,8 @@ export function createBridgeServer({
 
   const handleDashboardRoute = dashboardOptions
     ? createDashboardHandler({
-        version: dashboardOptions.version || '1.1.12',
+        version: dashboardOptions.version || '1.1.12-enhanced.1',
+        edition: dashboardOptions.edition || 'enhanced',
         host,
         port,
         sessionPool,

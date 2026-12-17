@@ -1,8 +1,16 @@
-// ACP 会话池 v1.1.12：多锚点楼层指纹（兼容 MoM/喵喵电波 minDepth 摘要压缩与去八股正则）+ @Depth 连续 system 世界书抗误判 + hide 滑窗继承
+// ACP 会话池 v1.1.12-enhanced.1（特殊增强版）：多锚点楼层指纹 + @Depth 连续 system 抗误判 + hide 滑窗继承 + 隔离工作区 Skill/Agent 与出站注音/清洗/固定缓冲填充
 import crypto from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import { AcpClient, DEFAULT_AGY_PATH, isAndroidPlatform, normalizeProxyUrl } from './acp.js';
+import {
+  buildFixedPromptPadding,
+  computeEnhancedConfigFingerprint,
+  DEFAULT_ENHANCED_CONFIG,
+  normalizeEnhancedConfig,
+  prepareIsolatedWorkspace,
+  transformOutboundText,
+} from './enhanced.js';
 
 const PREFERRED_TOOL_TEXT_KEYS = ['response', 'content', 'text', 'output', 'reply', 'story', 'message'];
 const OVERSIZED_PARA_LINE_DIFF_CHARS = 3000;
@@ -1015,6 +1023,7 @@ export class SessionPool {
         ? Boolean(options.useSandbox) && (!isAndroidPlatform() || process.env.AGY_ACP_SANDBOX === '1')
         : !isAndroidPlatform();
     this.proxyUrl = normalizeProxyUrl(options.proxyUrl || '');
+    this.enhancedConfig = normalizeEnhancedConfig(options.enhancedConfig || options, DEFAULT_ENHANCED_CONFIG);
     this.log = options.log || (() => {});
 
     /** @type {Map<string, any>} */
@@ -1119,6 +1128,12 @@ export class SessionPool {
     if (typeof patch.proxyUrl === 'string') {
       this.proxyUrl = normalizeProxyUrl(patch.proxyUrl);
     }
+    const enhancedPatch =
+      patch.enhancedConfig && typeof patch.enhancedConfig === 'object'
+        ? { ...patch, ...patch.enhancedConfig }
+        : patch;
+    this.enhancedConfig = normalizeEnhancedConfig(enhancedPatch, this.enhancedConfig);
+
     this.log('INFO', 'session_pool_config_updated', {
       turnTimeoutSeconds: Math.round(this.turnTimeoutMs / 1000),
       includeThoughts: this.includeThoughts,
@@ -1127,6 +1142,11 @@ export class SessionPool {
       autoRebuildOnEdit: this.autoRebuildOnEdit,
       injectWorldbookDelta: this.injectWorldbookDelta,
       hasCustomProxy: Boolean(this.proxyUrl),
+      promptMode: this.enhancedConfig.promptMode,
+      sanitizeLegacyJailbreaks: this.enhancedConfig.sanitizeLegacyJailbreaks,
+      bopomofoFilter: this.enhancedConfig.bopomofoFilter,
+      promptPaddingEnabled: this.enhancedConfig.promptPaddingEnabled,
+      promptPaddingChars: this.enhancedConfig.promptPaddingChars,
     });
   }
 
@@ -1249,6 +1269,8 @@ export class SessionPool {
         sessionId: entry.client.sessionId,
         pid: entry.client.child?.pid ?? null,
         model: entry.client.currentModel,
+        promptMode: entry.promptMode || 'standard',
+        agentName: entry.agentName || null,
         busy: entry.busy,
         turnCount: entry.turnCount,
         createdAt: new Date(entry.createdAt).toISOString(),
@@ -1267,6 +1289,14 @@ export class SessionPool {
       keepCacheOnReroll: this.keepCacheOnReroll,
       autoRebuildOnEdit: this.autoRebuildOnEdit,
       injectWorldbookDelta: this.injectWorldbookDelta,
+      edition: 'enhanced',
+      enhanced: {
+        promptMode: this.enhancedConfig.promptMode,
+        sanitizeLegacyJailbreaks: this.enhancedConfig.sanitizeLegacyJailbreaks,
+        bopomofoFilter: this.enhancedConfig.bopomofoFilter,
+        promptPaddingEnabled: this.enhancedConfig.promptPaddingEnabled,
+        promptPaddingChars: this.enhancedConfig.promptPaddingChars,
+      },
       tier: this.latestTier,
       warnings: this.warnings,
       recentErrors: this.recentErrors,
@@ -1733,6 +1763,8 @@ export class SessionPool {
 
     const modelFamily = extractModelFamily(model);
     const laneKey = `${chatKey}::${modelFamily}`;
+    const enhancedCfg = this.enhancedConfig;
+    const enhancedFp = computeEnhancedConfigFingerprint(enhancedCfg);
 
     let entry = this.sessions.get(laneKey);
     let rebuilt = false;
@@ -1740,6 +1772,21 @@ export class SessionPool {
     if (entry && !entry.client.isAlive()) {
       this.sessions.delete(laneKey);
       entry = undefined;
+    }
+
+    // 0. 增强版配置变更热生效：若用户切换了注入模式、注音过滤、旧破限清洗或缓冲填充参数，下一轮自动重建会话以完整重注入系统提示词
+    if (entry && entry.enhancedFingerprint !== enhancedFp) {
+      this.sessions.delete(laneKey);
+      this.log('INFO', 'session_rebuilding_enhanced_config_changed', {
+        chatKey,
+        laneKey,
+        oldSessionId: entry.client.sessionId,
+        prevMode: entry.promptMode || 'standard',
+        nextMode: enhancedCfg.promptMode,
+      });
+      await entry.client.close();
+      entry = undefined;
+      rebuilt = true;
     }
 
     const pureReroll = entry ? isExactRerollRequest(entry, analyzed) : false;
@@ -1825,10 +1872,12 @@ export class SessionPool {
       }
 
       const cwd = path.join(this.workspacesRoot, chatKey, safePathSegment(modelFamily));
+      const workspacePrep = prepareIsolatedWorkspace(cwd, enhancedCfg);
       const client = new AcpClient({
         agyPath: this.agyPath,
         cwd,
         chatKey: laneKey,
+        agentName: workspacePrep.agentName,
         includeThoughts: this.includeThoughts,
         useSandbox: this.useSandbox,
         proxyUrl: this.proxyUrl,
@@ -1848,10 +1897,25 @@ export class SessionPool {
         }
       }
 
+      // 出站增强管线（仅在发送给 agy 的边界执行，绝不改动 chatKey / coreHash / knownParagraphHashes 的原始指纹基准）
+      const sysOutbound = transformOutboundText(initialSystemPrompt, enhancedCfg, {
+        appendBopomofoNote: true,
+      });
+      const paddingBlock = buildFixedPromptPadding(enhancedCfg);
+      const wireSystemParts = [];
+      if (paddingBlock) wireSystemParts.push(paddingBlock);
+      if (workspacePrep.systemPromptPrefix) wireSystemParts.push(workspacePrep.systemPromptPrefix);
+      if (sysOutbound.text) wireSystemParts.push(sysOutbound.text);
+      const wireSystemPrompt = wireSystemParts.join('\n\n');
+
       const createdEntry = {
         chatKey,
         laneKey,
         modelFamily,
+        promptMode: enhancedCfg.promptMode,
+        agentName: workspacePrep.agentName,
+        enhancedFingerprint: enhancedFp,
+        bopomofoNoteSentInSystem: sysOutbound.bopomofoReplacedCount > 0,
         client,
         createdAt: Date.now(),
         lastActiveAt: Date.now(),
@@ -1897,7 +1961,7 @@ export class SessionPool {
 
       try {
         await client.start();
-        await client.newSession({ systemPrompt: initialSystemPrompt });
+        await client.newSession({ systemPrompt: wireSystemPrompt });
       } catch (err) {
         if (err && typeof err === 'object' && !err.stderrHint && client.recentStderr) {
           err.stderrHint = client.recentStderr;
@@ -2017,7 +2081,12 @@ export class SessionPool {
         });
       }
 
-      const turnResult = await entry.client.prompt(promptText, {
+      const outboundTurn = transformOutboundText(promptText, enhancedCfg, {
+        appendBopomofoNote: !entry.bopomofoNoteSentInSystem,
+      });
+      const wirePromptText = outboundTurn.text;
+
+      const turnResult = await entry.client.prompt(wirePromptText, {
         onChunk,
         timeoutMs: this.turnTimeoutMs,
         includeThoughts: this.includeThoughts,
@@ -2029,6 +2098,9 @@ export class SessionPool {
 
       // 两阶段提交第 2 阶段：仅当本轮实际生成了有效非空回复且未被中止时，才将本轮已发送的动态世界书哈希记为已知
       if (producedNonEmptyReply && !wasAborted) {
+        if (outboundTurn.bopomofoReplacedCount > 0) {
+          entry.bopomofoNoteSentInSystem = true;
+        }
         if (plannedDelta && Array.isArray(plannedDelta.hashesToCommit)) {
           for (const h of plannedDelta.hashesToCommit) {
             entry.knownParagraphHashes.add(h);
@@ -2098,8 +2170,11 @@ export class SessionPool {
         isRegenerate,
         bridgedTurnsCount,
         deltaWorldbookCount,
+        promptMode: entry.promptMode || 'standard',
+        legacyRemovedCount: outboundTurn.legacyRemovedCount,
+        bopomofoReplacedCount: outboundTurn.bopomofoReplacedCount,
         model: model || entry.client.currentModel || 'default',
-        promptCharsSent: promptText.length,
+        promptCharsSent: wirePromptText.length,
         userChars: effectivePlayerUserText.length,
         replyChars: turnResult.text.length,
         permissionDeniedCount: turnResult.permissionDeniedCount || 0,

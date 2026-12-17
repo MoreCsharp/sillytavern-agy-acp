@@ -1,0 +1,41 @@
+sillytavern-agy-acp (Enhanced Edition)
+Copyright (c) 2026 isomerpoi
+
+This Enhanced Edition branch builds on the original MIT-licensed sillytavern-agy-acp
+bridge and incorporates authorized design references and prompt adaptations from the
+following community authors and open-source projects:
+
+--------------------------------------------------------------------------------
+1. FACK-ANTHROPEEC / Tavern-In-AGY
+   Repository: https://github.com/FACK-ANTHROPEEC/Tavern-In-AGY
+   License: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+   Referenced designs (clean-room, zero-dependency JavaScript implementation in
+   enhanced.js):
+   - Outbound Mandarin sensitive-word to Taiwan Bopomofo (Zhuyin) substitution
+     strategy, structured tag protection (<update>, <updatevariable>, <style>,
+     <script>, HTML tags), and [Bopomofo Reading Note] hint concept (inspired by
+     src/core/bopomofo-filter.ts; reimplemented without external pinyin-pro
+     dependencies).
+   - Structural calibration noise wrapper (<layout_calibration_noise ignore="true">)
+     and ignore instruction pattern (inspired by src/core/prompt-padding.ts; adapted
+     to deterministic first-turn-only slicing for stateful KV-cache preservation).
+
+   Note on padding corpus:
+   - Tavern-In-AGY's Wikipedia-derived prompt-padding-corpus.ts is NOT copied or
+     included in this repository. All built-in default padding essays in
+     enhanced.js (DEFAULT_PADDING_CORPUS) are newly authored original texts written
+     specifically for this project.
+
+--------------------------------------------------------------------------------
+2. Community Author: 123333 (Discord / 类脑)
+   Licenses & Permission:
+   - AGY prompt-placement hierarchy findings (Custom Agent > SKILL.md > AGENTS.md),
+     legacy jailbreak conflict-phrase sanitization findings ([Reset Role],
+     "Two models take turns to respond."), and Scheme 1 safety-boundary wording:
+     used under CC BY with attribution.
+   - Generic de-catgirl SillyTavern RP custom main-agent template structure
+     (context-priority anti-interference rules and fictional context defaults in
+     enhanced.js): adapted from 123333's exp.md template with the author's explicit
+     permission (personal catgirl persona and tool permissions removed; isolated to
+     per-session workspaces without modifying global ~/.gemini/config/).
