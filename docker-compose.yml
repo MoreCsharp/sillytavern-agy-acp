@@ -37,6 +37,12 @@ services:
       # - AGY_ACP_IDLE_MINUTES=30
       # - AGY_ACP_INCLUDE_THOUGHTS=0
       # - AGY_ACP_KEEP_REROLL_CACHE=0
+      # 特殊增强版初始参数（也可直接在酒馆前端扩展面板热切换）
+      # - AGY_ACP_PROMPT_MODE=standard
+      # - AGY_ACP_SANITIZE_LEGACY=1
+      # - AGY_ACP_BOPOMOFO=0
+      # - AGY_ACP_PADDING=0
+      # - AGY_ACP_PADDING_CHARS=3000
     volumes:
       # 持久化 agy CLI 程序与 Google OAuth 登录凭据
       - ./agy-home:/root

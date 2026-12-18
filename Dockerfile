@@ -6,7 +6,7 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY package.json manifest.json acp.js bridge.js dashboard.js sessions.js standalone.js index.js ./
+COPY package.json manifest.json acp.js bridge.js dashboard.js enhanced.js sessions.js standalone.js index.js NOTICE ./
 COPY ui ./ui
 
 ENV PATH="/root/.local/bin:${PATH}" \
