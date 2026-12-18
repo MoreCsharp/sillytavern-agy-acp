@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# sillytavern-agy-acp 安卓 Termux / PRoot Linux 纯本地一键部署与中文控制台脚本 (v1.1.12)
+# sillytavern-agy-acp 安卓 Termux / PRoot Linux 纯本地一键部署与中文控制台脚本 (v1.1.12-enhanced.1 特殊增强版)
 # 适用场景：手机端 Tavo / OMate / ChatterUI / Termux SillyTavern 纯本地连接官方 AGY ACP (127.0.0.1:8770/v1)
 # 安全承诺：不修改官方二进制、不提取 .gemini OAuth 凭据、死绑本机 127.0.0.1 回环
 
 set -euo pipefail
 
 REPO_URL="${AGY_ACP_REPO_URL:-https://github.com/isomerpoi/sillytavern-agy-acp.git}"
-APP_DIR="${AGY_ACP_DIR:-$HOME/sillytavern-agy-acp}"
+REPO_BRANCH="${AGY_ACP_BRANCH:-enhanced}"
+APP_DIR="${AGY_ACP_DIR:-$HOME/sillytavern-agy-acp-enhanced}"
 PORT="${AGY_ACP_PORT:-8770}"
 PID_FILE="$APP_DIR/standalone.pid"
 OUT_LOG="$APP_DIR/standalone-nohup.log"
@@ -96,8 +97,8 @@ ensure_repo_and_shortcuts() {
   if [ -d "$APP_DIR/.git" ]; then
     info "检测到本地桥接目录 $APP_DIR，保留现有配置。"
   else
-    info "正在拉取 sillytavern-agy-acp 到 $APP_DIR ..."
-    git clone --depth 1 "$REPO_URL" "$APP_DIR"
+    info "正在拉取 sillytavern-agy-acp（分支：$REPO_BRANCH）到 $APP_DIR ..."
+    git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$APP_DIR"
   fi
 
   local bin_target="$HOME/.local/bin/agy-bridge"
@@ -298,7 +299,7 @@ install_into_sillytavern() {
   local ui_dst="$st_dir/data/default-user/extensions/agy-acp-ui"
   mkdir -p "$plugin_dst" "$ui_dst/ui"
 
-  for f in package.json acp.js sessions.js bridge.js dashboard.js index.js standalone.js README.md LICENSE; do
+  for f in package.json acp.js enhanced.js sessions.js bridge.js dashboard.js index.js standalone.js README.md LICENSE NOTICE; do
     if [ -f "$APP_DIR/$f" ]; then
       cp "$APP_DIR/$f" "$plugin_dst/$f"
     fi

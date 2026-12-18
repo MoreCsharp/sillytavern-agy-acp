@@ -1,168 +1,87 @@
-# sillytavern-agy-acp (`v1.1.12`)
+# sillytavern-agy-acp · 特殊增强版 (`enhanced` 分支 / `v1.1.12-enhanced.1`)
 
-一个**零第三方依赖**的 SillyTavern（酒馆）双栖扩展仓库（**服务端插件 + 配套前端额度与控制台扩展**）：通过 Google Antigravity CLI（`agy`）官方内置的 **ACP（Agent Client Protocol）** stdio JSON-RPC 协议，将本机已登录的 `agy` 暴露为仅限回环地址（`127.0.0.1:8770`）访问的 OpenAI 兼容端点，并在酒馆前端直接显示官方 5 小时 / 每周剩余额度进度条与重置倒计时。
+> **分支说明**：本分支是原版 [sillytavern-agy-acp (`main` 分支)](https://github.com/isomerpoi/sillytavern-agy-acp) 的**独立特殊增强版**，完整继承 `v1.1.12` 全部零依赖、单会话 85%～91% KV 缓存复用、`hide` 滑窗继承、数据库表格按行增量与移动端本地桥接能力，并新增专为酒馆（SillyTavern）角色扮演打造的**单会话隔离增强管线**。
+>
+> 如果你只需要最纯粹、风控面最小的官方原版，请使用 [`main` 分支](https://github.com/isomerpoi/sillytavern-agy-acp/tree/main)。
 
-> [!WARNING]
-> **免责与合规提示（使用前必读）**
-> 1. 本项目仅包含纯 Node.js / 浏览器前端脚本，**不提取或读取 `.gemini` 凭据，不修改或分发 `agy` 官方程序，不直连任何未公开云端接口**。
-> 2. Google Antigravity 个人订阅（`oauth-personal`）面向单人交互式开发，将其通过本地桥接接入第三方非编辑器应用仍处于服务条款（Section 6）边缘地带，存在触发风控限制 AGY 权限的风险。**请仅使用独立测试小号、切勿使用重要主力号，风险自担。**
-> 3. 本插件内置安全边界：**强制绑定 `127.0.0.1`**、**单用户守卫**（检测到 `enableUserAccounts: true` 自动拒绝启动）、**单账号全局串行队列**，禁止用于公网反代、多人共享或多账号号池。
-
----
-
-## 核心特性（v1.1.12）
-
-- **官方 ACP 真流式单会话直连架构**：单会话独立拉起原版 `agy acp` 进程（省去冗余二级 `--worker` 嵌套，单会话内存占用直降 ~40%，完美兼容原生安卓 Termux 与受限 Windows），走标准换行分隔 JSON-RPC 2.0，支持实时真流式 SSE 与 **10 秒空包心跳保活**（穿透反代 / Cloudflare Tunnel 防 100 秒断连）。
-- **酒馆前端实时额度面板（零 Token 消耗）**：通过官方 `agy --print /usage --output-format json` 与 ACP `tier` 元数据，在酒馆聊天栏上方与「扩展」面板实时显示 **Gemini Models / Claude & GPT** 的 5 小时与每周剩余百分比进度条、重置倒计时、订阅档位、活跃会话与缓存命中率，支持一键填入本地端点、运行期调参与重置会话。
-- **有状态会话复用 + `hide` 滑窗会话继承 + 数据库表格按行增量 + 改楼层自愈重建**：
-  - 正常对话（含开启 `hide` 自动隐藏旧楼层 / 总结滑窗隐藏首楼开场白）全程继承同一 ACP `sessionId`，稳定吃满 85%～91% 云端缓存（`cachedReadTokens`）；
-  - 新触发的绿灯世界书自动以增量片段注入；记忆表格 / 数据库插件（如 `st-memory-enhancement`）的 Markdown 表格自动按「表头 + 新增/变更行」精确增量同步，既省每轮数千输入 Token 又突破超长单表体积上限；
-  - 检测到用户在酒馆中修改历史楼层、删楼或切换分支时，自动平滑关闭旧会话并重建同步；支持按模型底座分轨保主缓存（兼容副模型救场）与可选纯重 Roll 保缓存省额度模式。
-- **单字符串输出封装 `tool_calls` 实时兼容 + 楼层内报错展示**：自动识别酒馆预设中的单字符串输出封装工具（如 `submit_story_output`、`izumi_content`），真流式封装为标准 OpenAI `tool_calls` 返回；工具权限被拒或发生异常时在楼层气泡内给出清晰提示，告别静默空回。
-- **单轮默认 300 秒超时 + 全工具权限拦截**：适配万字长文大卡，协议层拒绝全部内置工具权限，零第三方依赖，支持 Windows 与 Linux VPS。
+> [!CAUTION]
+> **高风控与合规必读（开启增强项前请务必看完）**
+> 1. **禁止主力号**：Google Antigravity 个人订阅面向单人开发，通过本地桥接接入酒馆本身即处于条款边缘；**特别是本增强版中可选的「自定义主 Agent 模式（`--agent`）」会剥离官方默认编程提示词，社区已有多起配合桥接 2 天内封号或限权的真实案例**。请**务必仅使用独立测试小号**，切勿使用主力账号，风险自担。
+> 2. **默认全安全档位**：安装后默认处于「官方原版安全模式（`standard`）」，高风险功能需你自己在面板手动选择并二次确认才会启用。
+> 3. **零全局污染承诺**：本增强版生成的临时 `SKILL.md` 与自定义 Agent `.md` 文件**严格只写入本插件隔离目录 `workspaces/<chatKey>/<modelFamily>/.agents/`**，会话关闭即自动销毁，**绝不写入或修改 `~/.gemini/config/`**，绝不影响你电脑上 Antigravity IDE 或其他项目的正常使用。
+> 4. 本插件依然死守全部原版安全边界：零第三方依赖、不读取 `.gemini` 凭据、不修改 `agy` 二进制、强制仅绑 `127.0.0.1`、单用户守卫、单账号全局串行队列、全工具权限拦截。
 
 ---
 
-## 目录结构
+## 特殊增强版新增特性（v1.1.12-enhanced.1）
 
-```text
-sillytavern-agy-acp/
-├─ package.json    服务端插件清单（零依赖 ESM）
-├─ manifest.json   酒馆前端扩展清单（支持「安装扩展」一键安装）
-├─ acp.js          ACP JSON-RPC 2.0 客户端、进程树清理与官方 /usage 额度查询
-├─ sessions.js     会话池、动态世界书增量注入、改楼层检测重建、串行队列与统计
-├─ bridge.js         127.0.0.1:8770 HTTP 层（SSE 心跳、tool_calls 自动打包、楼层报错）
-├─ dashboard.js      本地同源手机/桌面可视化控制台（http://127.0.0.1:8770/，支持添加到主屏幕）
-├─ standalone.js     独立运行桥接入口（供安卓 Termux 本地桥接 Tavo/OMate/酒馆 与 Docker 宿主机使用）
-├─ android-termux.sh 安卓 Termux / PRoot 一键部署与中文终端管家脚本（注册 agy-bridge 命令）
-├─ index.js          SillyTavern 服务端入口（/status、/quota、/reset、/config）
-├─ ui/
-│  ├─ index.js     酒馆前端额度徽章与扩展控制面板脚本
-│  └─ style.css    自适应深色/自定义主题样式
-├─ LICENSE         MIT
-└─ README.md       本文档
-```
+所有增强开关均可在 **SillyTavern「扩展 → AGY ACP 额度与控制台」** 与 **手机/桌面独立控制台（`http://127.0.0.1:8770/`）** 中热切换并自动持久化（`runtime-config.json`）；切换影响系统提示词的开关后，下一轮自动平滑重建会话立即生效，后续轮次继续保持 85%+ 云端 KV 缓存命中。
+
+1. **三档提示词注入模式（单会话目录严格隔离）**：
+   - **官方原版安全模式（`standard`，默认）**：与 `main` 主线行为 100% 一致，风控最低。
+   - **工作区 Skill 增强模式（`skill`，低风控推荐）**：**不传 `--agent`，保留官方默认 Agent**，仅在当前会话隔离目录写入 `.agents/skills/st-rp-context/SKILL.md` 与酒馆纯文本沉浸叙事指导，零全局污染。
+   - **自定义主 Agent 模式（`custom_agent`，高封号风险 · 仅限小号）**：仅在当前会话隔离目录写入 `.agents/agents/st-rp-writer.md`（通用去猫娘版酒馆 RP 模板，去除全部工具列表 `tools: []`），并通过 `agy acp --agent st-rp-writer` 启动；支持在面板补充「附加指令」微调文风。
+2. **AGY 冲突旧破限词自动清洗（默认开启）**：
+   - 在出站发送前自动清理传统酒馆预设中残留的 `[Reset Role]`、`Two models take turns to respond.` 等特征句，避免在 AGY 上触发 `Model unavailable` 死循环或抬高模型警觉。
+3. **出站敏感词台湾注音化（可选，默认关闭）**：
+   - **零第三方依赖**静态词表（内置 100+ 简繁高频敏感词 + 单字自动推导索引 + 支持玩家自定义扩展词条与 `原词=替换` 映射），仅在出站边界转换，**绝不干扰楼层锚点指纹、世界书增量或 KV 缓存命中**。
+   - 自动保护 `<update>`、`<updatevariable>`、`<meow_FM>`、`<char_date>`、`<style>`、`<script>`、HTML 标签属性与 Markdown 代码块不被破坏；首次触发注音时自动附带 `[Bopomofo Reading Note]` 指示模型正常输出简体中文。
+4. **首轮固定上下文缓冲填充（可选，默认关闭）**：
+   - 使用 `<layout_calibration_noise ignore="true">` 包裹确定性前缀文本，**仅在会话首轮写入系统提示词，第 2～N 轮绝不重复发送，不破缓存**。
+   - 目标长度支持 `500 ~ 20000` 字（默认 `3000` 字）；留空即使用本项目全新原创编写的中性文化科普散文，也支持直接粘贴你自己的自定义背景文本。
 
 ---
 
-## 安装教程（两步装完服务端 + 前端面板）
+## 安装教程（特殊增强版）
 
-### 前置条件
+### 电脑 / Linux SillyTavern 服务端插件
 
-- Node.js `>= 20`
-- SillyTavern（`config.yaml` 中开启 `enableServerPlugins: true` 且保持 `enableUserAccounts: false`）
-- 本机已安装并登录官方 `agy` CLI：
-  - **Windows (PowerShell)**：`irm https://antigravity.google/cli/install.ps1 | iex`
-  - **Linux / macOS**：`curl -fsSL https://antigravity.google/cli/install.sh | bash`
+方式一（下载 Release ZIP）：在 Releases 下载 **`agy-acp-plugin-enhanced.zip`**，解压至 `SillyTavern/plugins/agy-acp/`，重启酒馆。
 
-### 第 1 步：安装服务端插件（必须）
-
-进入 SillyTavern 的 `plugins/` 目录克隆（或下载 Release ZIP 解压到 `SillyTavern/plugins/agy-acp/`）：
+方式二（Git 克隆 `enhanced` 分支）：
 
 ```bash
 cd SillyTavern/plugins
-git clone https://github.com/isomerpoi/sillytavern-agy-acp.git agy-acp
+git clone -b enhanced https://github.com/isomerpoi/sillytavern-agy-acp.git agy-acp
 ```
 
-重启 SillyTavern，看到控制台打印如下日志即成功：
+### 酒馆前端「额度与控制台（特殊增强版）」扩展
 
-```text
-[agy-acp] v1.1.0 Bridge listening on http://127.0.0.1:8770/v1/chat/completions
+在 SillyTavern 顶部 **「扩展 → 安装扩展」** 中安装本仓库并切到 `enhanced` 分支（或直接将 ZIP / 仓库中的 `manifest.json` 与 `ui/` 目录放入 `SillyTavern/data/default-user/extensions/agy-acp-ui/`）后刷新网页即可。
+
+### 安卓 Termux 纯本地一键部署（增强版）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/isomerpoi/sillytavern-agy-acp/enhanced/android-termux.sh | bash
 ```
 
-### 第 2 步：安装酒馆前端「额度与控制台」扩展（推荐，一键安装！）
-
-打开 SillyTavern 网页，点击顶部右数第 2 个 **「扩展」（三个积木图标） → 「安装扩展」**，直接粘贴本仓库链接：
-
-```text
-https://github.com/isomerpoi/sillytavern-agy-acp
-```
-
-点击安装后刷新页面，即可在：
-- **聊天输入框上方**看到轻量实时额度条（`AGY [档位] | Gemini 5h XX% · 周 XX% | Claude 5h XX%`）；
-- **「扩展」面板中**展开 **`AGY ACP 额度与控制台`** 查看详细进度条、重置倒计时、缓存命中率，或直接点 **「一键填入本地桥端点并连接」**。
+启动后在手机浏览器打开 **`http://127.0.0.1:8770/`** 即可看到完整的「特殊增强版控制」面板（所有开关与酒馆桌面端完全同步）。
 
 ---
 
-## 手动配置 SillyTavern 连接
+## 新增环境变量（可选）
 
-1. 点击顶部左数第 2 个 **「插头图标」（API 连接）** → **API** 选 **`聊天补全`** → **聊天补全来源** 选 **`自定义（兼容 OpenAI）`**。
-2. **自定义端点（基础 URL）** 填入：`http://127.0.0.1:8770/v1/chat/completions`（API 密钥留空）。
-3. 点击 **连接**，选择完整模型 ID（如 `gemini-4-neon-medium`、`gemini-4-neon-low`、`claude-sonnet-5-5-medium`）即可开始对话。
-
-> 提示：若预设不是单字符串输出封装型工具，请在顶部第 1 个滑块图标（AI 响应配置）里关闭「函数调用（Function Calling）」；并保持预设第 1 条前 512 字符不含 `{{time}}` 等每轮变动的动态宏，以获得最佳缓存命中率。
-
----
-
-## 安卓手机纯本地部署（无需电脑 / 无需云服务器 / 无需 PRoot 虚拟机）
-
-Google 官方 `install.sh` 已原生提供 **Android Bionic ARM64** 版 `agy` CLI（仅约 71MB，无需安装 800MB 的 PRoot Debian，也兼容 PRoot 环境）。配合本项目的 `android-termux.sh` 与内置手机可视化控制台（`http://127.0.0.1:8770/`），手机本机的 **Termux 酒馆、Tavo、OMate、ChatterUI** 均可纯本地直连吃满缓存：
-
-1. 在安卓手机安装 **Termux**（确保手机 VPN / 代理可正常访问 Google），打开 Termux 粘贴一行命令：
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/isomerpoi/sillytavern-agy-acp/main/android-termux.sh | bash
-   ```
-2. 脚本会自动安装依赖、调用 Google 官方源下载原版 ARM64 `agy`、注册 **`agy-bridge`** 全局快捷命令并打开中文菜单：
-   - 选 **`1`** 完成官方 OAuth 登录（`agy acp --login`，复制链接到手机浏览器授权）；
-   - 选 **`2`** 后台启动本地桥接（自动开启 `termux-wake-lock` 唤醒锁防安卓杀后台，建议在手机设置中将 Termux 电池优化设为「无限制」）；
-   - 选 **`3`** 在手机浏览器打开 **`http://127.0.0.1:8770/`** 可视化控制台（可在浏览器菜单点击 **「添加到主屏幕」** 当作独立手机 App 打开：实时看 5h/周剩余额度、看缓存命中率、一键点选复制模型名避免手机软键盘手敲、热改配置与代理）；
-   - 若你在 Termux 里装了本地 SillyTavern，也可选 **`7`** 一键把服务端插件 + 前端 UI 面板直接装进 Termux 酒馆。
-3. 在手机上的 **Tavo / OMate / ChatterUI / 酒馆** 中填入：
-   - **OpenAI 兼容接口地址**：`http://127.0.0.1:8770/v1`
-   - **API 密钥**：随便填（如 `agy-local`）
-
-> 以后每次开机想管理桥接，只需在 Termux 输入 `agy-bridge`（或配合 `Termux:Widget` 在手机桌面添加 `启动AGY桥接` / `停止AGY桥接` 一键小组件）。
-
----
-
-## 手机远程访问电脑 / VPS 酒馆（个人独享场景）
-
-若 `agy` 运行在你的电脑或自购的 Linux 轻量服务器（1 核 2G Ubuntu）上，手机远程访问时**切勿暴露 `8770` 端口**，而是通过手机浏览器访问你的酒馆 `:8000` 网页：
-
-1. 在 `SillyTavern/config.yaml` 开启 `listen: true` 与 `basicAuthMode: true` 并设置强密码。
-2. **局域网**：放行本机 TCP `8000`（仅限专用网络），手机连同 Wi-Fi 访问 `http://<电脑IP>:8000`。
-3. **外出远程**：电脑/VPS 与手机安装 **Tailscale** 登录同一账号，手机访问 `http://<100.x.y.z>:8000`（酒馆内的自定义端点仍填 `http://127.0.0.1:8770/v1`）。
-
----
-
-## Docker 版酒馆连接方法（宿主机独立运行模式）
-
-酒馆官方 Docker 镜像默认是精简 Alpine 环境。`v1.1.7+` 内置了宿主机独立桥脚本 `standalone.js`（同样死绑本机 `127.0.0.1:8770`，并自带 `http://127.0.0.1:8770/` 可视化额度与控制面板）：
-
-1. 在你安装了官方 `agy` 并已登录的**宿主机**上，解压或克隆本仓库后直接运行：
-   ```bash
-   node standalone.js
-   ```
-   （宿主机浏览器打开 `http://127.0.0.1:8770/` 即可查看官方剩余额度进度条、缓存命中率并热改代理与配置。）
-2. 在 Docker 版酒馆的「自定义（兼容 OpenAI）」端点中填入：
-   - **Windows / macOS Docker Desktop**：`http://host.docker.internal:8770/v1`
-   - **Linux Docker（启动容器时加 `--network host` 或 `network_mode: host`）**：`http://127.0.0.1:8770/v1`
-
----
-
-## 环境变量（可选）
+除继承 `main` 分支全部环境变量外，增强版额外支持：
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `AGY_ACP_PORT` | `8770` | 本地回环监听端口（强制仅绑 `127.0.0.1`） |
-| `AGY_ACP_BIN` | 自动探测 | 自定义 `agy` 可执行文件路径 |
-| `AGY_ACP_IDLE_MINUTES` | `30` | 会话空闲回收分钟数 |
-| `AGY_ACP_TURN_TIMEOUT_SECONDS` | `300` | 单轮生成超时秒数（也可在前端面板热修改） |
-| `AGY_ACP_HEARTBEAT_SECONDS` | `10` | 流式 SSE 空包心跳间隔秒数 |
-| `AGY_ACP_INCLUDE_THOUGHTS` | `0` | 设为 `1` 将思考流拼入正文（也可在前端面板热切换） |
-| `AGY_ACP_INLINE_ERRORS` | `1` | 设为 `0` 关闭楼层内报错展示（改为返回 HTTP 502） |
-| `AGY_ACP_KEEP_REROLL_CACHE` | `0` | 设为 `1` 开启纯重 Roll 保缓存省额度模式（也可在前端面板勾选） |
-| `AGY_ACP_PROXY` | 留空 | 为 `agy` 子进程单独指定代理（如 `http://127.0.0.1:7890`；也可直接在前端面板填写并持久化保存，无需开启 TUN 模式） |
+| `AGY_ACP_PROMPT_MODE` | `standard` | 初始模式：`standard` / `skill` / `custom_agent`（面板修改后会持久化覆盖） |
+| `AGY_ACP_SANITIZE_LEGACY` | `1` | 设为 `0` 关闭旧破限冲突词自动清洗 |
+| `AGY_ACP_BOPOMOFO` | `0` | 设为 `1` 默认开启出站敏感词台湾注音化 |
+| `AGY_ACP_PADDING` | `0` | 设为 `1` 默认开启首轮固定上下文缓冲填充 |
+| `AGY_ACP_PADDING_CHARS` | `3000` | 首轮缓冲填充目标字数（`500`～`20000`） |
 
 ---
 
-## 常见问题排查
+## 致谢与开源许可说明（详见 [NOTICE](./NOTICE)）
 
-| 现象 | 成因 | 解决方法 |
-|---|---|---|
-| `[AGY 提示：网络连接或代理超时]` | 没开 TUN 模式导致 `agy` 子进程直连 Google 超时 | 打开酒馆右上角「扩展 → AGY ACP 额度与控制台」，在 **「AGY 子进程代理地址」** 填入本地代理端口（如 `127.0.0.1:7890` 或 `127.0.0.1:10808`）并点应用 |
-| `403 Forbidden` | 端点错填成 `/api/plugins/agy-acp/...` 被酒馆全局 CSRF 拦截 | 改填 `http://127.0.0.1:8770/v1`（切勿开启 `--disableCsrf`） |
-| 端口占用（`EADDRINUSE`） | 残留进程占用了 `8770` | 结束旧进程或设置 `AGY_ACP_PORT=8771` 后重启酒馆 |
-| 插件未加载 | `enableServerPlugins` 未开或开启了 `enableUserAccounts: true` 触发单用户守卫 | 检查 `config.yaml` 与 `plugins/agy-acp/agy-acp.log` |
-| 首轮等待 7~16 秒 | 新建 `chatKey` 需拉起独立 worker 并注入系统提示词 | 正常冷启动开销；保持预设首段固定，第 2 轮起自动复用缓存 |
-| 前端面板显示「未检测到服务端插件」 | 只装了前端扩展，还没把服务端插件放进 `SillyTavern/plugins/agy-acp` 并重启酒馆 | 按「第 1 步」安装服务端插件并重启酒馆 |
+本特殊增强版在开发过程中获得了以下原作者的经验分享与授权支持，特此致谢：
+
+- **类脑 / Discord 坛友 `123333`**：
+  - 攻略贴中的 AGY 提示词优先级实测结论、冲突旧破限词避坑经验及方案一安全边界声明（CC BY 开放使用）；
+  - 经 `123333` 授权基于其 `exp.md` 模板去猫娘化改编的通用酒馆 RP 自定义主 Agent 结构（移除个人人设与工具列表，隔离运行于单会话目录）。
+- **GitHub 项目 [`FACK-ANTHROPEEC/Tavern-In-AGY`](https://github.com/FACK-ANTHROPEEC/Tavern-In-AGY)**（Apache License 2.0）：
+  - 参考其出站敏感词台湾注音化（结构标签保护 + `[Bopomofo Reading Note]`）与 `<layout_calibration_noise ignore="true">` 缓冲包裹思路，采用零第三方依赖 JS 独立重写并适配至有状态单会话 KV 缓存架构；
+  - 本项目未复制其基于维基百科的 `prompt-padding-corpus.ts`，默认填充语料均为本项目全新原创撰写。
+
+完整协议与署名细节见根目录 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)。
