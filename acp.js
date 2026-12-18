@@ -41,20 +41,23 @@ function resolveDefaultAgyPath() {
 export const DEFAULT_AGY_PATH = resolveDefaultAgyPath();
 
 export const FALLBACK_MODELS = [
-  'gemini-4-neon-low',
-  'gemini-4-neon-medium',
   'gemini-4-neon-high',
   'gemini-4-neon-xhigh',
-  'gemini-4-carbon-low',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
   'gemini-4-carbon-medium',
   'gemini-4-carbon-high',
-  'gemini-4-hydrogen-low',
-  'gemini-4-hydrogen-medium',
+  'gemini-4-carbon-low',
+  'gemini-helium-high',
+  'gemini-helium-xhigh',
+  'gemini-helium-medium',
+  'gemini-helium-low',
   'gemini-4-hydrogen-high',
   'gemini-4-hydrogen-xhigh',
-  'gemini-pro-orchestrator',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-low',
   'gemini-pro-orchestrator-neon',
-  'gemini-pro-orchestrator-argon',
+  'gemini-pro-orchestrator',
   'claude-opus-5-5-low',
   'claude-opus-5-5-medium',
   'claude-opus-5-5-high',
@@ -62,6 +65,42 @@ export const FALLBACK_MODELS = [
   'claude-sonnet-5-5-medium',
   'claude-sonnet-5-5-high',
 ];
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * 强兼容解析 `agy models` 输出：兼容制表符/多空格分栏、ANSI 颜色码、列表前缀与未来任意新模型 ID，无需硬编码白名单。
+ * @param {string} stdout
+ * @returns {string[]}
+ */
+export function parseAgyModelsOutput(stdout) {
+  const seen = new Set();
+  const parsed = [];
+
+  for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+    const cleaned = rawLine.replace(ANSI_ESCAPE_RE, '').trim();
+    if (!cleaned) continue;
+    if (/^(fetching|available|loading|model\s+id|id\b|name\b|error:|warn|[-=_]{3,})/i.test(cleaned)) {
+      continue;
+    }
+
+    const stripped = cleaned.replace(/^(?:[*•·>-]|\d+\.)\s+/, '');
+    const [firstCol] = stripped.split(/\t|\s{2,}/);
+    const id = (firstCol || '').trim().split(/\s+/)[0] || '';
+    // 要求合法模型 ID 字符集且至少包含连字符或数字（如 gemini-helium-high / claude-sonnet-5-5-low / gpt-6），避免把说明文案首词误判为模型
+    if (
+      id.length >= 3 &&
+      /^[a-z0-9][a-z0-9._:/-]*$/i.test(id) &&
+      (id.includes('-') || /\d/.test(id)) &&
+      !seen.has(id)
+    ) {
+      seen.add(id);
+      parsed.push(id);
+    }
+  }
+
+  return parsed;
+}
 
 /**
  * 创建仅记录事件元数据、不记录角色卡或对话正文的脱敏文件日志器。
@@ -154,20 +193,32 @@ export function buildAgyChildEnv(proxyUrl = '') {
 }
 
 /**
- * 启动时调用一次 `agy models` 拉取可用模型列表，失败则回退到硬编码列表。
+ * 调用官方 `agy models` 实时拉取云端最新可用模型列表，返回详细结果（区分 CLI 实时拉取成功与失败，绝不静默用兜底表覆盖已有实时列表）。
  * @param {string} agyPath
  * @param {(level: string, event: string, meta?: object) => void} [log]
  * @param {string} [proxyUrl]
- * @returns {Promise<string[]>}
+ * @param {object} [options]
+ * @param {number} [options.timeoutMs]
+ * @returns {Promise<{ ok: boolean, source: 'cli' | 'fallback', models: string[], error: string | null }>}
  */
-export async function fetchAgyModels(agyPath = DEFAULT_AGY_PATH, log = () => {}, proxyUrl = '') {
+export async function fetchAgyModelsDetailed(
+  agyPath = DEFAULT_AGY_PATH,
+  log = () => {},
+  proxyUrl = '',
+  { timeoutMs = 25_000 } = {},
+) {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (models, source, extra = {}) => {
+    const finish = (result, extra = {}) => {
       if (settled) return;
       settled = true;
-      log('INFO', 'models_loaded', { source, count: models.length, ...extra });
-      resolve(models);
+      log('INFO', 'models_loaded', {
+        source: result.source,
+        ok: result.ok,
+        count: result.models.length,
+        ...extra,
+      });
+      resolve(result);
     };
 
     let child;
@@ -179,7 +230,7 @@ export async function fetchAgyModels(agyPath = DEFAULT_AGY_PATH, log = () => {},
       });
     } catch (err) {
       log('WARN', 'models_fetch_spawn_failed', { error: err.message });
-      finish([...FALLBACK_MODELS], 'fallback');
+      finish({ ok: false, source: 'fallback', models: [...FALLBACK_MODELS], error: err.message });
       return;
     }
 
@@ -187,14 +238,19 @@ export async function fetchAgyModels(agyPath = DEFAULT_AGY_PATH, log = () => {},
     let stderr = '';
     const timer = setTimeout(() => {
       if (settled) return;
-      log('WARN', 'models_fetch_timeout', { timeoutMs: 30000 });
-      finish([...FALLBACK_MODELS], 'fallback');
+      log('WARN', 'models_fetch_timeout', { timeoutMs });
+      finish({
+        ok: false,
+        source: 'fallback',
+        models: [...FALLBACK_MODELS],
+        error: `Querying agy models timed out after ${timeoutMs}ms`,
+      });
       try {
         child.kill();
       } catch {
         // ignore
       }
-    }, 30_000);
+    }, timeoutMs);
     timer.unref?.();
 
     child.stdout.setEncoding('utf8');
@@ -210,44 +266,159 @@ export async function fetchAgyModels(agyPath = DEFAULT_AGY_PATH, log = () => {},
       clearTimeout(timer);
       if (settled) return;
       log('WARN', 'models_fetch_error', { error: err.message });
-      finish([...FALLBACK_MODELS], 'fallback');
+      finish({ ok: false, source: 'fallback', models: [...FALLBACK_MODELS], error: err.message });
     });
 
     child.on('close', (code) => {
       clearTimeout(timer);
       if (settled) return;
       if (code !== 0) {
-        log('WARN', 'models_fetch_nonzero_exit', {
-          code,
-          stderr: stderr.trim().slice(0, 200),
-        });
-        finish([...FALLBACK_MODELS], 'fallback');
+        const errMsg = stderr.trim().slice(0, 200) || `agy models exited with code ${code}`;
+        log('WARN', 'models_fetch_nonzero_exit', { code, stderr: errMsg });
+        finish({ ok: false, source: 'fallback', models: [...FALLBACK_MODELS], error: errMsg });
         return;
       }
 
-      const seen = new Set();
-      const parsed = [];
-      for (const rawLine of stdout.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('Fetching ')) continue;
-        // `agy models` 输出格式为 `<modelId>\t<displayName>` 或单独 `<modelId>`
-        const [firstCol] = line.split('\t');
-        const id = (firstCol || '').trim();
-        if (/^[a-z0-9][a-z0-9._-]*$/i.test(id) && !/\s/.test(id) && !seen.has(id)) {
-          seen.add(id);
-          parsed.push(id);
-        }
-      }
-
+      const parsed = parseAgyModelsOutput(stdout);
       if (parsed.length === 0) {
         log('WARN', 'models_fetch_empty_output', {});
-        finish([...FALLBACK_MODELS], 'fallback');
+        finish({
+          ok: false,
+          source: 'fallback',
+          models: [...FALLBACK_MODELS],
+          error: 'agy models returned an empty list',
+        });
         return;
       }
 
-      finish(parsed, 'cli');
+      finish({ ok: true, source: 'cli', models: parsed, error: null });
     });
   });
+}
+
+/**
+ * 兼容旧签名：拉取可用模型列表，失败则回退到硬编码列表。
+ * @param {string} agyPath
+ * @param {(level: string, event: string, meta?: object) => void} [log]
+ * @param {string} [proxyUrl]
+ * @returns {Promise<string[]>}
+ */
+export async function fetchAgyModels(agyPath = DEFAULT_AGY_PATH, log = () => {}, proxyUrl = '') {
+  const res = await fetchAgyModelsDetailed(agyPath, log, proxyUrl);
+  return res.models;
+}
+
+/**
+ * 动态模型注册中心：
+ * 1. 客户端点击连接拉取 `/v1/models` 时，若缓存过期（默认 60s）或尚停留在兜底列表，自动实时执行 `agy models` 发现谷歌新上线模型（如 Helium 及后续任意新模型），无需更新插件或重启酒馆；
+ * 2. 每次 ACP `session/new` 成功建会话时，零成本被动同步服务端返回的 `availableModels`；
+ * 3. 单飞并发去重 + 刷新失败保留上一次实时列表（绝不回退覆盖成旧硬编码表）。
+ * @param {object} options
+ * @param {string} [options.agyPath]
+ * @param {() => string} [options.getProxyUrl]
+ * @param {(level: string, event: string, meta?: object) => void} [options.log]
+ * @param {number} [options.ttlMs]
+ * @param {number} [options.forceCooldownMs]
+ */
+export function createModelRegistry({
+  agyPath = DEFAULT_AGY_PATH,
+  getProxyUrl = () => '',
+  log = () => {},
+  ttlMs = 60_000,
+  forceCooldownMs = 8_000,
+} = {}) {
+  let models = [...FALLBACK_MODELS];
+  let source = 'fallback';
+  let fetchedAtMs = 0;
+  let lastError = null;
+  let inFlight = null;
+
+  function buildSnapshot(extra = {}) {
+    const now = Date.now();
+    return {
+      ok: source !== 'fallback',
+      models: [...models],
+      source,
+      fetchedAt: fetchedAtMs ? new Date(fetchedAtMs).toISOString() : null,
+      ageSeconds: fetchedAtMs ? Math.max(0, Math.round((now - fetchedAtMs) / 1000)) : null,
+      error: lastError,
+      ...extra,
+    };
+  }
+
+  function syncFromSession(rawAvailableModels) {
+    if (!Array.isArray(rawAvailableModels) || rawAvailableModels.length === 0) return false;
+    const seen = new Set();
+    const extracted = [];
+    for (const item of rawAvailableModels) {
+      const id = typeof item === 'string' ? item.trim() : String(item?.modelId || item?.id || '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        extracted.push(id);
+      }
+    }
+    if (extracted.length === 0) return false;
+
+    const changed =
+      extracted.length !== models.length || extracted.some((id, idx) => models[idx] !== id);
+    models = extracted;
+    source = 'acp_session';
+    fetchedAtMs = Date.now();
+    lastError = null;
+    if (changed) {
+      log('INFO', 'models_synced_from_session', { count: extracted.length });
+    }
+    return true;
+  }
+
+  async function refresh({ force = false, maxAgeMs = ttlMs, background = false } = {}) {
+    const now = Date.now();
+    const ageMs = fetchedAtMs ? now - fetchedAtMs : Number.POSITIVE_INFINITY;
+
+    if (!force && source !== 'fallback' && ageMs < maxAgeMs) {
+      return buildSnapshot({ cached: true, cooldown: false });
+    }
+    if (force && !inFlight && source !== 'fallback' && ageMs < forceCooldownMs) {
+      return buildSnapshot({ cached: true, cooldown: true });
+    }
+
+    if (!inFlight) {
+      const proxyUrl = typeof getProxyUrl === 'function' ? getProxyUrl() : '';
+      inFlight = fetchAgyModelsDetailed(agyPath, log, proxyUrl)
+        .then((res) => {
+          if (res.ok && res.models.length > 0) {
+            models = res.models;
+            source = 'cli';
+            fetchedAtMs = Date.now();
+            lastError = null;
+          } else {
+            lastError = res.error || 'Failed to fetch models';
+          }
+          return buildSnapshot({ cached: false, cooldown: false });
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+    }
+
+    if (background) {
+      inFlight.catch(() => {});
+      return buildSnapshot({ cached: true, refreshing: true });
+    }
+
+    return inFlight;
+  }
+
+  function invalidate() {
+    fetchedAtMs = 0;
+  }
+
+  return {
+    getSnapshot: buildSnapshot,
+    syncFromSession,
+    refresh,
+    invalidate,
+  };
 }
 
 /**

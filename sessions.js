@@ -1,4 +1,4 @@
-// ACP 会话池 v1.1.12：多锚点楼层指纹（兼容 MoM/喵喵电波 minDepth 摘要压缩与去八股正则）+ @Depth 连续 system 世界书抗误判 + hide 滑窗继承
+// ACP 会话池 v1.1.13：多锚点楼层指纹 + @Depth 连续 system 世界书抗误判 + hide 滑窗继承 + ACP 实时模型列表被动同步
 import crypto from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
@@ -20,7 +20,7 @@ const MAX_LANES_PER_CHAT = 2;
  */
 export function extractModelFamily(model) {
   const raw = String(model || 'default').trim().toLowerCase() || 'default';
-  return raw.replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, '') || raw;
+  return raw.replace(/-(?:none|minimal|low|medium|high|xhigh|max)$/i, '') || raw;
 }
 
 function safePathSegment(str) {
@@ -1015,6 +1015,8 @@ export class SessionPool {
         ? Boolean(options.useSandbox) && (!isAndroidPlatform() || process.env.AGY_ACP_SANDBOX === '1')
         : !isAndroidPlatform();
     this.proxyUrl = normalizeProxyUrl(options.proxyUrl || '');
+    this.onModelsDiscovered =
+      typeof options.onModelsDiscovered === 'function' ? options.onModelsDiscovered : null;
     this.log = options.log || (() => {});
 
     /** @type {Map<string, any>} */
@@ -1918,6 +1920,13 @@ export class SessionPool {
 
       if (client.tier) {
         this.latestTier = client.tier;
+      }
+      if (this.onModelsDiscovered && Array.isArray(client.availableModels) && client.availableModels.length > 0) {
+        try {
+          this.onModelsDiscovered(client.availableModels);
+        } catch {
+          // ignore
+        }
       }
 
       this.sessions.set(laneKey, createdEntry);

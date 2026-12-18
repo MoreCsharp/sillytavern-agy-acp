@@ -1,4 +1,4 @@
-# sillytavern-agy-acp (`v1.1.12`)
+# sillytavern-agy-acp (`v1.1.13`)
 
 一个**零第三方依赖**的 SillyTavern（酒馆）双栖扩展仓库（**服务端插件 + 配套前端额度与控制台扩展**）：通过 Google Antigravity CLI（`agy`）官方内置的 **ACP（Agent Client Protocol）** stdio JSON-RPC 协议，将本机已登录的 `agy` 暴露为仅限回环地址（`127.0.0.1:8770`）访问的 OpenAI 兼容端点，并在酒馆前端直接显示官方 5 小时 / 每周剩余额度进度条与重置倒计时。
 
@@ -10,7 +10,9 @@
 
 ---
 
-## 核心特性（v1.1.12）
+## 核心特性（v1.1.13）
+
+- **免更新自动发现谷歌最新模型（动态模型注册中心）**：只要谷歌给官方 `agy` 推送了新模型（如 `gemini-helium-low/medium/high/xhigh` 或未来任意新模型），**无需更新本插件也无需重启酒馆**——每次在酒馆/Tavo/OMate 点击「连接」拉取 `/v1/models` 时（若缓存超 60 秒或尚在兜底列表）自动实时调用 `agy models` 刷新，且每次 ACP 建会话自动零成本被动同步服务端最新模型列表，失败时保留上次实时表绝不回退覆盖。
 
 - **官方 ACP 真流式单会话直连架构**：单会话独立拉起原版 `agy acp` 进程（省去冗余二级 `--worker` 嵌套，单会话内存占用直降 ~40%，完美兼容原生安卓 Termux 与受限 Windows），走标准换行分隔 JSON-RPC 2.0，支持实时真流式 SSE 与 **10 秒空包心跳保活**（穿透反代 / Cloudflare Tunnel 防 100 秒断连）。
 - **酒馆前端实时额度面板（零 Token 消耗）**：通过官方 `agy --print /usage --output-format json` 与 ACP `tier` 元数据，在酒馆聊天栏上方与「扩展」面板实时显示 **Gemini Models / Claude & GPT** 的 5 小时与每周剩余百分比进度条、重置倒计时、订阅档位、活跃会话与缓存命中率，支持一键填入本地端点、运行期调参与重置会话。
