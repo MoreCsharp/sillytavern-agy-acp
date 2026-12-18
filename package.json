@@ -1,6 +1,6 @@
 {
   "name": "sillytavern-agy-acp",
-  "version": "1.1.12-enhanced.1",
+  "version": "1.1.13-enhanced.1",
   "description": "SillyTavern server plugin (Enhanced Edition) that bridges local Google Antigravity CLI (agy acp) via official ACP stdio JSON-RPC to a localhost-only OpenAI-compatible endpoint with isolated workspace RP enhancements.",
   "type": "module",
   "main": "index.js",

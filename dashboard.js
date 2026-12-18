@@ -324,7 +324,9 @@ function buildDashboardHtml(version, host, port) {
     <div class="card">
       <div class="section-title">
         <span>点选复制模型名（免手机手打）</span>
+        <button class="btn" id="btn-models">刷新模型</button>
       </div>
+      <div id="models-meta" class="muted" style="margin-bottom:8px;">正在读取模型列表...</div>
       <div id="models-chips" class="chips"></div>
     </div>
 
@@ -523,11 +525,7 @@ function buildDashboardHtml(version, host, port) {
         }
 
         const models = data.models || [];
-        const chipsBox = document.getElementById('models-chips');
-        chipsBox.innerHTML = models.map((m) => '<span class="chip" data-m="' + esc(m) + '">' + esc(m) + '</span>').join('');
-        chipsBox.querySelectorAll('[data-m]').forEach((el) => {
-          el.addEventListener('click', () => copyText(el.getAttribute('data-m')));
-        });
+        renderModels(models, data.modelsSource, data.modelsFetchedAt);
 
         if (!formLoadedOnce) {
           formLoadedOnce = true;
@@ -594,10 +592,54 @@ function buildDashboardHtml(version, host, port) {
       }
     }
 
+    function renderModels(models, source, fetchedAt) {
+      const chipsBox = document.getElementById('models-chips');
+      const metaEl = document.getElementById('models-meta');
+      const list = Array.isArray(models) ? models : [];
+      if (metaEl) {
+        const srcTxt =
+          source === 'cli'
+            ? '官方 CLI 实时拉取'
+            : source === 'acp_session'
+              ? 'ACP 会话实时同步'
+              : '内置兜底列表（点右上刷新获取最新模型）';
+        const timeTxt = fetchedAt ? ' · ' + new Date(fetchedAt).toLocaleTimeString() : '';
+        metaEl.textContent = '共 ' + list.length + ' 个模型 · ' + srcTxt + timeTxt;
+      }
+      chipsBox.innerHTML = list.map((m) => '<span class="chip" data-m="' + esc(m) + '">' + esc(m) + '</span>').join('');
+      chipsBox.querySelectorAll('[data-m]').forEach((el) => {
+        el.addEventListener('click', () => copyText(el.getAttribute('data-m')));
+      });
+    }
+
+    async function refreshModels(force = true) {
+      const btn = document.getElementById('btn-models');
+      const metaEl = document.getElementById('models-meta');
+      if (btn) btn.disabled = true;
+      if (metaEl) metaEl.textContent = '正在实时拉取官方最新模型列表（含新发布模型）...';
+      try {
+        const res = await fetch('/dashboard/api/models' + (force ? '?force=1' : ''), { headers: HEADERS });
+        const data = await res.json();
+        renderModels(data.models || [], data.source, data.fetchedAt);
+        if (data.cooldown) {
+          showToast('刚刚已刷新过，共 ' + (data.models?.length || 0) + ' 个模型');
+        } else if (data.ok) {
+          showToast('已拉取最新模型（共 ' + (data.models?.length || 0) + ' 个）');
+        } else {
+          showToast('拉取失败：' + (data.error || '请检查登录与代理'));
+        }
+      } catch (e) {
+        showToast('刷新模型失败：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     document.getElementById('btn-refresh').addEventListener('click', () => {
       loadStatus();
       loadQuota(false);
     });
+    document.getElementById('btn-models').addEventListener('click', () => refreshModels(true));
     document.getElementById('btn-quota').addEventListener('click', () => loadQuota(true));
     document.getElementById('btn-reset-all').addEventListener('click', async () => {
       await fetch('/dashboard/api/reset', { method: 'POST', headers: HEADERS, body: '{}' });
@@ -683,6 +725,8 @@ export function createDashboardHandler({
   port,
   sessionPool,
   getModels,
+  getModelsSnapshot,
+  refreshModels,
   getConfig,
   updateConfig,
   getQuota,
@@ -718,6 +762,13 @@ export function createDashboardHandler({
 
     if (method === 'GET' && pathname === '/dashboard/api/status') {
       const poolStats = sessionPool.getStats();
+      const modelSnap =
+        typeof getModelsSnapshot === 'function'
+          ? getModelsSnapshot()
+          : { models: Array.isArray(getModels?.()) ? getModels() : [], source: 'cli', fetchedAt: null };
+      if (typeof refreshModels === 'function') {
+        refreshModels({ maxAgeMs: 5 * 60 * 1000, background: true }).catch(() => {});
+      }
       sendJson(res, 200, {
         ok: true,
         version,
@@ -725,10 +776,26 @@ export function createDashboardHandler({
         host,
         port,
         tier: poolStats.tier || null,
-        models: getModels(),
+        models: modelSnap.models,
+        modelsSource: modelSnap.source,
+        modelsFetchedAt: modelSnap.fetchedAt,
         config: getConfig(),
         pool: poolStats,
       });
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/dashboard/api/models') {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const force = urlObj.searchParams.get('force') === '1' || urlObj.searchParams.get('force') === 'true';
+      if (typeof refreshModels === 'function') {
+        const snap = await refreshModels({ force });
+        sendJson(res, 200, snap);
+      } else {
+        const raw = await getModels({ force });
+        const list = Array.isArray(raw) ? raw : raw?.models || [];
+        sendJson(res, 200, { ok: true, models: list, source: 'cli', fetchedAt: new Date().toISOString() });
+      }
       return true;
     }
 

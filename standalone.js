@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 独立桥接模式 v1.1.12-enhanced.1（特殊增强版：专为安卓 Termux 本地桥接 Tavo / OMate / ChatterUI / 酒馆 与 Docker 宿主机设计）：
+// 独立桥接模式 v1.1.13-enhanced.1（特殊增强版：专为安卓 Termux 本地桥接 Tavo / OMate / ChatterUI / 酒馆 与 Docker 宿主机设计）：
 // 强制仅监听本机回环 127.0.0.1:8770：
 // - OpenAI 兼容端点：http://127.0.0.1:8770/v1
 // - 手机/桌面本地可视化控制台：http://127.0.0.1:8770/ （支持浏览器「添加到主屏幕」作为本地 App 使用）
@@ -10,9 +10,8 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
   createLogger,
+  createModelRegistry,
   DEFAULT_AGY_PATH,
-  FALLBACK_MODELS,
-  fetchAgyModels,
   fetchAgyQuota,
   isAndroidPlatform,
   normalizeProxyUrl,
@@ -21,7 +20,7 @@ import { createBridgeServer } from './bridge.js';
 import { DEFAULT_ENHANCED_CONFIG, normalizeEnhancedConfig } from './enhanced.js';
 import { SessionPool } from './sessions.js';
 
-const VERSION = '1.1.12-enhanced.1';
+const VERSION = '1.1.13-enhanced.1';
 const EDITION = 'enhanced';
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LOG_FILE = path.join(ROOT_DIR, 'agy-acp.log');
@@ -118,7 +117,11 @@ let runtimeConfig = {
   heartbeatSeconds: Math.round(HEARTBEAT_MS / 1000),
 };
 
-let cachedModels = [...FALLBACK_MODELS];
+const modelRegistry = createModelRegistry({
+  agyPath: AGY_PATH,
+  getProxyUrl: () => runtimeConfig.proxyUrl,
+  log,
+});
 let quotaCache = null;
 let quotaFetchedAtMs = 0;
 let quotaInFlight = null;
@@ -156,11 +159,7 @@ async function getQuotaSnapshot({ force = false } = {}) {
   return { ...fresh, cached: false, ageSeconds: 0 };
 }
 
-fetchAgyModels(AGY_PATH, log, runtimeConfig.proxyUrl)
-  .then((models) => {
-    cachedModels = models;
-  })
-  .catch(() => {});
+modelRegistry.refresh({ force: true, background: true }).catch(() => {});
 
 const sessionPool = new SessionPool({
   agyPath: AGY_PATH,
@@ -174,6 +173,7 @@ const sessionPool = new SessionPool({
   injectWorldbookDelta: runtimeConfig.injectWorldbookDelta,
   proxyUrl: runtimeConfig.proxyUrl,
   enhancedConfig: runtimeConfig,
+  onModelsDiscovered: (list) => modelRegistry.syncFromSession(list),
   useSandbox: !isAndroidPlatform(),
   log,
 });
@@ -223,11 +223,8 @@ function applyConfigPatch(body = {}) {
 
   if (runtimeConfig.proxyUrl !== prevProxy) {
     quotaFetchedAtMs = 0;
-    fetchAgyModels(AGY_PATH, log, runtimeConfig.proxyUrl)
-      .then((models) => {
-        cachedModels = models;
-      })
-      .catch(() => {});
+    modelRegistry.invalidate();
+    modelRegistry.refresh({ force: true, background: true }).catch(() => {});
     getQuotaSnapshot({ force: true }).catch(() => {});
   }
 
@@ -238,7 +235,10 @@ const bridge = createBridgeServer({
   host: HOST,
   port: PORT,
   sessionPool,
-  getModels: () => cachedModels,
+  getModels: async ({ force = false } = {}) => {
+    const snap = await modelRegistry.refresh({ force });
+    return snap.models;
+  },
   getRuntimeOptions: () => ({
     inlineErrors: runtimeConfig.inlineErrors,
     heartbeatMs: HEARTBEAT_MS,
@@ -246,6 +246,8 @@ const bridge = createBridgeServer({
   dashboardOptions: {
     version: VERSION,
     edition: EDITION,
+    getModelsSnapshot: () => modelRegistry.getSnapshot(),
+    refreshModels: (opts) => modelRegistry.refresh(opts),
     getConfig: () => ({ ...runtimeConfig }),
     updateConfig: applyConfigPatch,
     getQuota: getQuotaSnapshot,
