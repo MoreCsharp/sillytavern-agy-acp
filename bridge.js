@@ -380,12 +380,14 @@ export function createBridgeServer({
 
   const handleDashboardRoute = dashboardOptions
     ? createDashboardHandler({
-        version: dashboardOptions.version || '1.1.12-enhanced.1',
+        version: dashboardOptions.version || '1.1.13-enhanced.1',
         edition: dashboardOptions.edition || 'enhanced',
         host,
         port,
         sessionPool,
         getModels,
+        getModelsSnapshot: dashboardOptions.getModelsSnapshot,
+        refreshModels: dashboardOptions.refreshModels,
         getConfig: dashboardOptions.getConfig,
         updateConfig: dashboardOptions.updateConfig,
         getQuota: dashboardOptions.getQuota,
@@ -425,7 +427,18 @@ export function createBridgeServer({
       }
 
       if (method === 'GET' && isModelsRoute(pathname)) {
-        const models = getModels();
+        const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+        const force =
+          urlObj.searchParams.get('force') === '1' ||
+          urlObj.searchParams.get('force') === 'true' ||
+          urlObj.searchParams.get('refresh') === '1' ||
+          urlObj.searchParams.get('refresh') === 'true';
+        const rawModels = await getModels({ force });
+        const models = Array.isArray(rawModels)
+          ? rawModels
+          : Array.isArray(rawModels?.models)
+            ? rawModels.models
+            : [];
         sendJson(res, 200, {
           object: 'list',
           data: models.map((id) => ({

@@ -6,9 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { getConfigValue } from '../../src/util.js';
 import {
   createLogger,
+  createModelRegistry,
   DEFAULT_AGY_PATH,
-  FALLBACK_MODELS,
-  fetchAgyModels,
   fetchAgyQuota,
   isAndroidPlatform,
   normalizeProxyUrl,
@@ -17,7 +16,7 @@ import { createBridgeServer } from './bridge.js';
 import { DEFAULT_ENHANCED_CONFIG, normalizeEnhancedConfig } from './enhanced.js';
 import { SessionPool } from './sessions.js';
 
-const PLUGIN_VERSION = '1.1.12-enhanced.1';
+const PLUGIN_VERSION = '1.1.13-enhanced.1';
 const PLUGIN_EDITION = 'enhanced';
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LOG_FILE = path.join(PLUGIN_DIR, 'agy-acp.log');
@@ -99,7 +98,7 @@ const initialEnhancedCfg = normalizeEnhancedConfig(savedCfg, DEFAULT_ENHANCED_EN
 
 let sessionPool = null;
 let bridge = null;
-let cachedModels = [...FALLBACK_MODELS];
+let modelRegistry = null;
 let runtimeConfig = {
   turnTimeoutSeconds:
     typeof savedCfg.turnTimeoutSeconds === 'number' && Number.isFinite(savedCfg.turnTimeoutSeconds)
@@ -182,15 +181,25 @@ async function getQuotaSnapshot({ force = false } = {}) {
  * @param {import('express').Router} router 挂载于 `/api/plugins/agy-acp`
  */
 export async function init(router) {
+  modelRegistry = createModelRegistry({
+    agyPath: AGY_PATH,
+    getProxyUrl: () => runtimeConfig.proxyUrl,
+    log,
+  });
+
   router.get('/status', (_req, res) => {
+    const modelSnap = modelRegistry.getSnapshot();
+    modelRegistry.refresh({ maxAgeMs: 5 * 60 * 1000, background: true }).catch(() => {});
     res.json({
       plugin: info.id,
       version: PLUGIN_VERSION,
       edition: PLUGIN_EDITION,
       ...pluginState,
       bridgeUrl: `http://${BRIDGE_HOST}:${BRIDGE_PORT}/v1`,
-      modelsCount: cachedModels.length,
-      models: cachedModels,
+      modelsCount: modelSnap.models.length,
+      models: modelSnap.models,
+      modelsSource: modelSnap.source,
+      modelsFetchedAt: modelSnap.fetchedAt,
       config: { ...runtimeConfig },
       tier: sessionPool?.latestTier || null,
       pool: sessionPool ? sessionPool.getStats() : null,
@@ -201,6 +210,16 @@ export async function init(router) {
           }
         : null,
     });
+  });
+
+  router.get('/models', async (req, res) => {
+    try {
+      const force = req.query?.force === '1' || req.query?.force === 'true';
+      const snap = await modelRegistry.refresh({ force });
+      return res.json(snap);
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Models query failed' });
+    }
   });
 
   router.get('/quota', async (req, res) => {
@@ -286,11 +305,8 @@ export async function init(router) {
     // 若修改了代理地址，后台自动重新拉取一次模型与额度以立即生效
     if (runtimeConfig.proxyUrl !== prevProxy) {
       quotaFetchedAtMs = 0;
-      fetchAgyModels(AGY_PATH, log, runtimeConfig.proxyUrl)
-        .then((models) => {
-          cachedModels = models;
-        })
-        .catch(() => {});
+      modelRegistry.invalidate();
+      modelRegistry.refresh({ force: true, background: true }).catch(() => {});
       getQuotaSnapshot({ force: true }).catch(() => {});
     }
 
@@ -328,11 +344,7 @@ export async function init(router) {
     return;
   }
 
-  fetchAgyModels(AGY_PATH, log, runtimeConfig.proxyUrl)
-    .then((models) => {
-      cachedModels = models;
-    })
-    .catch(() => {});
+  modelRegistry.refresh({ force: true, background: true }).catch(() => {});
 
   sessionPool = new SessionPool({
     agyPath: AGY_PATH,
@@ -346,6 +358,7 @@ export async function init(router) {
     injectWorldbookDelta: runtimeConfig.injectWorldbookDelta,
     proxyUrl: runtimeConfig.proxyUrl,
     enhancedConfig: runtimeConfig,
+    onModelsDiscovered: (list) => modelRegistry.syncFromSession(list),
     useSandbox: !isAndroidPlatform(),
     log,
   });
@@ -354,7 +367,10 @@ export async function init(router) {
     host: BRIDGE_HOST,
     port: BRIDGE_PORT,
     sessionPool,
-    getModels: () => cachedModels,
+    getModels: async ({ force = false } = {}) => {
+      const snap = await modelRegistry.refresh({ force });
+      return snap.models;
+    },
     getRuntimeOptions: () => ({
       inlineErrors: runtimeConfig.inlineErrors,
       heartbeatMs: HEARTBEAT_MS,
@@ -362,6 +378,8 @@ export async function init(router) {
     dashboardOptions: {
       version: PLUGIN_VERSION,
       edition: PLUGIN_EDITION,
+      getModelsSnapshot: () => modelRegistry.getSnapshot(),
+      refreshModels: (opts) => modelRegistry.refresh(opts),
       getConfig: () => ({ ...runtimeConfig }),
       updateConfig: applyRuntimeConfigPatch,
       getQuota: getQuotaSnapshot,

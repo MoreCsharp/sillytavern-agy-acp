@@ -1,4 +1,4 @@
-// SillyTavern 前端扩展 v1.1.12-enhanced.1（特殊增强版）：实时额度与缓存监控 + 隔离工作区 Skill/Agent 切换 + 注音/清洗/缓冲填充面板
+// SillyTavern 前端扩展 v1.1.13-enhanced.1（特殊增强版）：实时额度与缓存监控 + 免更新动态模型拉取 + 隔离工作区 Skill/Agent 切换 + 注音/清洗/缓冲填充面板
 (() => {
   const EXT_KEY = 'agy_acp_ui';
   const API_BASE = '/api/plugins/agy-acp';
@@ -12,6 +12,7 @@
   let lastStatus = null;
   let lastQuota = null;
   let isFetchingQuota = false;
+  let isFetchingModels = false;
   let lastAutoRefreshAt = 0;
 
   function getCtx() {
@@ -260,7 +261,7 @@
         const running = Boolean(lastStatus.running);
         const tierName = lastStatus?.tier?.name || lastQuota?.tier?.name || '';
         statusBadgeEl.innerHTML =
-          `<span class="agy-acp-badge ${running ? 'ok' : 'off'}">${running ? `在线 v${escapeHtml(lastStatus.version || '1.1.12-enhanced.1')}` : '未运行'}</span>` +
+          `<span class="agy-acp-badge ${running ? 'ok' : 'off'}">${running ? `在线 v${escapeHtml(lastStatus.version || '1.1.13-enhanced.1')}` : '未运行'}</span>` +
           '<span class="agy-acp-badge enhanced">增强版</span>' +
           (tierName ? `<span class="agy-acp-badge tier">${escapeHtml(tierName)}</span>` : '');
       }
@@ -468,6 +469,27 @@
       }
     }
 
+    const modelsMetaEl = document.getElementById('agy-acp-models-meta');
+    if (modelsMetaEl) {
+      if (isFetchingModels) {
+        modelsMetaEl.textContent = '正在实时拉取官方最新模型列表...';
+      } else if (lastStatus) {
+        const cnt = Number(lastStatus.modelsCount || lastStatus.models?.length || 0);
+        const src =
+          lastStatus.modelsSource === 'cli'
+            ? '官方 CLI 实时同步'
+            : lastStatus.modelsSource === 'acp_session'
+              ? 'ACP 会话实时同步'
+              : '兜底缓存（点右侧刷新实时拉取）';
+        const timeTxt = lastStatus.modelsFetchedAt
+          ? ` · ${new Date(lastStatus.modelsFetchedAt).toLocaleTimeString()}`
+          : '';
+        modelsMetaEl.textContent = `已发现 ${cnt} 个模型 · ${src}${timeTxt}`;
+      } else {
+        modelsMetaEl.textContent = '';
+      }
+    }
+
     renderChatBar();
   }
 
@@ -508,6 +530,33 @@
       }
     } finally {
       isFetchingQuota = false;
+      renderPanel();
+    }
+  }
+
+  async function refreshModels(force = true) {
+    if (isFetchingModels) return;
+    isFetchingModels = true;
+    renderPanel();
+    try {
+      const data = await apiGet(`/models${force ? '?force=1' : ''}`);
+      if (lastStatus && Array.isArray(data?.models)) {
+        lastStatus.models = data.models;
+        lastStatus.modelsCount = data.models.length;
+        lastStatus.modelsSource = data.source;
+        lastStatus.modelsFetchedAt = data.fetchedAt;
+      }
+      if (data?.cooldown) {
+        notify('info', `8 秒内刚同步过模型列表（共 ${data.models?.length || 0} 个），直接去插头面板点「连接」即可看到最新模型。`);
+      } else if (data?.ok) {
+        notify('success', `已同步官方最新模型（共 ${data.models?.length || 0} 个），点插头面板「连接」即可下拉选择。`);
+      } else {
+        notify('warning', `拉取最新模型失败：${data?.error || '请检查 AGY 登录与代理'}`);
+      }
+    } catch (err) {
+      notify('error', `无法拉取模型列表：${err.message}`);
+    } finally {
+      isFetchingModels = false;
       renderPanel();
     }
   }
@@ -573,6 +622,27 @@
     const bar = document.createElement('div');
     bar.id = 'agy-acp-chat-bar';
     target.insertBefore(bar, target.firstChild);
+    const modelsMetaEl = document.getElementById('agy-acp-models-meta');
+    if (modelsMetaEl) {
+      if (isFetchingModels) {
+        modelsMetaEl.textContent = '正在实时拉取官方最新模型列表...';
+      } else if (lastStatus) {
+        const cnt = Number(lastStatus.modelsCount || lastStatus.models?.length || 0);
+        const src =
+          lastStatus.modelsSource === 'cli'
+            ? '官方 CLI 实时同步'
+            : lastStatus.modelsSource === 'acp_session'
+              ? 'ACP 会话实时同步'
+              : '兜底缓存（点右侧刷新实时拉取）';
+        const timeTxt = lastStatus.modelsFetchedAt
+          ? ` · ${new Date(lastStatus.modelsFetchedAt).toLocaleTimeString()}`
+          : '';
+        modelsMetaEl.textContent = `已发现 ${cnt} 个模型 · ${src}${timeTxt}`;
+      } else {
+        modelsMetaEl.textContent = '';
+      }
+    }
+
     renderChatBar();
   }
 
@@ -618,9 +688,13 @@
             </div>
             <div id="agy-acp-stats-box" class="agy-acp-stats-grid"></div>
             <div id="agy-acp-sessions-box" class="agy-acp-session-list"></div>
+            <div id="agy-acp-models-meta" class="agy-acp-muted" style="margin-top:6px;"></div>
             <div class="agy-acp-btn-row">
               <button type="button" class="agy-acp-btn primary" id="agy-acp-btn-fill-url">
                 <i class="fa-solid fa-plug"></i> 一键填入本地桥端点并连接
+              </button>
+              <button type="button" class="agy-acp-btn" id="agy-acp-btn-refresh-models" title="免重启/免更新插件实时拉取谷歌最新上线模型（如 Helium 等）">
+                <i class="fa-solid fa-list-check"></i> 刷新最新模型
               </button>
               <button type="button" class="agy-acp-btn danger" id="agy-acp-btn-reset-all">
                 <i class="fa-solid fa-broom"></i> 重置全部 ACP 会话
@@ -742,13 +816,35 @@
     document.getElementById('agy-acp-btn-refresh-quota')?.addEventListener('click', () => refreshQuota(true));
     document.getElementById('agy-acp-btn-refresh-status')?.addEventListener('click', () => refreshStatus());
     document.getElementById('agy-acp-btn-fill-url')?.addEventListener('click', () => quickFillBridgeEndpoint());
+    document.getElementById('agy-acp-btn-refresh-models')?.addEventListener('click', () => refreshModels(true));
     document.getElementById('agy-acp-btn-reset-all')?.addEventListener('click', () => resetSessions(''));
 
     document.getElementById('agy-acp-show-chatbar')?.addEventListener('change', (e) => {
       const cfg = getUiSettings();
       cfg.showChatBar = Boolean(e.target.checked);
       saveUiSettings();
-      renderChatBar();
+      const modelsMetaEl = document.getElementById('agy-acp-models-meta');
+    if (modelsMetaEl) {
+      if (isFetchingModels) {
+        modelsMetaEl.textContent = '正在实时拉取官方最新模型列表...';
+      } else if (lastStatus) {
+        const cnt = Number(lastStatus.modelsCount || lastStatus.models?.length || 0);
+        const src =
+          lastStatus.modelsSource === 'cli'
+            ? '官方 CLI 实时同步'
+            : lastStatus.modelsSource === 'acp_session'
+              ? 'ACP 会话实时同步'
+              : '兜底缓存（点右侧刷新实时拉取）';
+        const timeTxt = lastStatus.modelsFetchedAt
+          ? ` · ${new Date(lastStatus.modelsFetchedAt).toLocaleTimeString()}`
+          : '';
+        modelsMetaEl.textContent = `已发现 ${cnt} 个模型 · ${src}${timeTxt}`;
+      } else {
+        modelsMetaEl.textContent = '';
+      }
+    }
+
+    renderChatBar();
     });
 
     document.getElementById('agy-acp-auto-refresh')?.addEventListener('change', (e) => {

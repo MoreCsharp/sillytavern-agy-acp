@@ -1,4 +1,4 @@
-// ACP 会话池 v1.1.12-enhanced.1（特殊增强版）：多锚点楼层指纹 + @Depth 连续 system 抗误判 + hide 滑窗继承 + 隔离工作区 Skill/Agent 与出站注音/清洗/固定缓冲填充
+// ACP 会话池 v1.1.13-enhanced.1（特殊增强版）：多锚点楼层指纹 + @Depth 连续 system 抗误判 + hide 滑窗继承 + ACP 实时模型列表被动同步 + 隔离工作区 Skill/Agent 与出站注音/清洗/固定缓冲填充
 import crypto from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
@@ -28,7 +28,7 @@ const MAX_LANES_PER_CHAT = 2;
  */
 export function extractModelFamily(model) {
   const raw = String(model || 'default').trim().toLowerCase() || 'default';
-  return raw.replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, '') || raw;
+  return raw.replace(/-(?:none|minimal|low|medium|high|xhigh|max)$/i, '') || raw;
 }
 
 function safePathSegment(str) {
@@ -1024,6 +1024,8 @@ export class SessionPool {
         : !isAndroidPlatform();
     this.proxyUrl = normalizeProxyUrl(options.proxyUrl || '');
     this.enhancedConfig = normalizeEnhancedConfig(options.enhancedConfig || options, DEFAULT_ENHANCED_CONFIG);
+    this.onModelsDiscovered =
+      typeof options.onModelsDiscovered === 'function' ? options.onModelsDiscovered : null;
     this.log = options.log || (() => {});
 
     /** @type {Map<string, any>} */
@@ -1982,6 +1984,13 @@ export class SessionPool {
 
       if (client.tier) {
         this.latestTier = client.tier;
+      }
+      if (this.onModelsDiscovered && Array.isArray(client.availableModels) && client.availableModels.length > 0) {
+        try {
+          this.onModelsDiscovered(client.availableModels);
+        } catch {
+          // ignore
+        }
       }
 
       this.sessions.set(laneKey, createdEntry);
