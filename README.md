@@ -1,6 +1,6 @@
-# sillytavern-agy-acp · 特殊增强版 (`enhanced` 分支 / `v1.1.13-enhanced.1`)
+# sillytavern-agy-acp · 特殊增强版 (`enhanced` 分支 / `v1.1.14-enhanced.1`)
 
-> **分支说明**：本分支是原版 [sillytavern-agy-acp (`main` 分支)](https://github.com/isomerpoi/sillytavern-agy-acp) 的**独立特殊增强版**，完整继承 `v1.1.13` 全部零依赖、**免更新自动拉取最新模型（如 Helium）**、单会话 85%～91% KV 缓存复用、`hide` 滑窗继承、数据库表格按行增量与移动端本地桥接能力，并新增专为酒馆（SillyTavern）角色扮演打造的**单会话隔离增强管线**。
+> **分支说明**：本分支是原版 [sillytavern-agy-acp (`main` 分支)](https://github.com/isomerpoi/sillytavern-agy-acp) 的**独立特殊增强版**，完整继承 `v1.1.14` 全部零依赖、**一键在线检查与原子更新**、**免更新自动拉取最新模型（如 Helium）**、单会话 85%～91% KV 缓存复用、`hide` 滑窗继承、数据库表格按行增量与移动端本地桥接能力，并新增专为酒馆（SillyTavern）角色扮演打造的**单会话隔离增强管线**。
 >
 > 如果你只需要最纯粹、风控面最小的官方原版，请使用 [`main` 分支](https://github.com/isomerpoi/sillytavern-agy-acp/tree/main)。
 
@@ -13,8 +13,9 @@
 
 ---
 
-## 特殊增强版特性（v1.1.13-enhanced.1）
+## 特殊增强版特性（v1.1.14-enhanced.1）
 
+- **同步主线 `v1.1.14` 一键在线检查与原子更新（独立追踪 `enhanced` 通道）**：在酒馆面板与手机控制台均可一键「检查更新」与「立即在线更新」，支持 `git clone` 与压缩包解压安装、代理穿透、CRC32 + `node --check` 语法预检与失败回滚、保留 `runtime-config.json` 并自动同步前端扩展（且严守通道隔离，不会误刷回原版）。
 - **同步主线 `v1.1.13` 免更新自动发现最新模型**：谷歌推送新模型（如 `gemini-helium-low/medium/high/xhigh` 或未来任意新模型）后无需更新插件、无需重启酒馆，点连接拉取 `/v1/models` 或建会话时自动实时同步。
 
 所有增强开关均可在 **SillyTavern「扩展 → AGY ACP 额度与控制台」** 与 **手机/桌面独立控制台（`http://127.0.0.1:8770/`）** 中热切换并自动持久化（`runtime-config.json`）；切换影响系统提示词的开关后，下一轮自动平滑重建会话立即生效，后续轮次继续保持 85%+ 云端 KV 缓存命中。

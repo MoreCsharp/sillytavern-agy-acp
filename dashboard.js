@@ -121,6 +121,20 @@ function buildDashboardHtml(version, host, port) {
     .badge.tier { background: rgba(77, 163, 255, 0.16); color: var(--accent); }
     .badge.enhanced { background: rgba(168, 85, 247, 0.22); color: #d8b4fe; }
     .badge.risk { background: rgba(255, 93, 93, 0.24); color: #ffb3b3; }
+    .badge.update { background: rgba(245, 166, 35, 0.2); color: #ffd085; }
+    .update-notes {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--chip);
+      border: 1px solid var(--card-border);
+      font-size: 12px;
+      color: #c8d5e8;
+      white-space: pre-wrap;
+      max-height: 150px;
+      overflow: auto;
+    }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
     .danger-banner {
       background: rgba(255, 93, 93, 0.14);
       border: 1px solid rgba(255, 93, 93, 0.55);
@@ -257,6 +271,7 @@ function buildDashboardHtml(version, host, port) {
           <span class="badge" id="st-badge">在线 v${version}</span>
           <span class="badge enhanced">特殊增强版</span>
           <span class="badge tier" id="tier-badge" style="display:none;"></span>
+          <span class="badge update" id="upd-badge" style="display:none;"></span>
         </div>
         <button class="btn" id="btn-refresh">刷新</button>
       </div>
@@ -404,6 +419,19 @@ function buildDashboardHtml(version, host, port) {
       </div>
       <button class="btn primary" id="btn-save-enhanced" style="width:100%;">保存并应用增强设置</button>
     </div>
+
+    <div class="card">
+      <div class="section-title">
+        <span>插件版本与在线更新</span>
+        <button class="btn" id="btn-check-upd">检查更新</button>
+      </div>
+      <div id="upd-summary" class="muted">当前运行版本：v${version} · 点右上角可检查 GitHub 最新版本</div>
+      <div id="upd-notes" class="update-notes" style="display:none;"></div>
+      <div class="btn-row" id="upd-actions" style="display:none;">
+        <button class="btn primary" id="btn-apply-upd">立即在线更新</button>
+        <a id="upd-link" class="btn" href="https://github.com/isomerpoi/sillytavern-agy-acp/releases" target="_blank" rel="noopener" style="text-decoration:none;">查看发布页</a>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast">已复制</div>
@@ -526,6 +554,9 @@ function buildDashboardHtml(version, host, port) {
 
         const models = data.models || [];
         renderModels(models, data.modelsSource, data.modelsFetchedAt);
+        if (data.update) {
+          renderUpdateBox(data.update);
+        }
 
         if (!formLoadedOnce) {
           formLoadedOnce = true;
@@ -635,11 +666,137 @@ function buildDashboardHtml(version, host, port) {
       }
     }
 
+    let latestUpdateState = null;
+
+    function renderUpdateBox(upd) {
+      if (!upd) return;
+      latestUpdateState = upd;
+      const badgeEl = document.getElementById('upd-badge');
+      const sumEl = document.getElementById('upd-summary');
+      const notesEl = document.getElementById('upd-notes');
+      const actEl = document.getElementById('upd-actions');
+      const applyBtn = document.getElementById('btn-apply-upd');
+      const linkEl = document.getElementById('upd-link');
+      const chk = upd.lastCheck || (upd.latestVersion ? upd : null);
+      const pending = upd.pendingRestartVersion || chk?.pendingRestartVersion || null;
+      const chName = upd.channel === 'enhanced' ? '特殊增强版 (enhanced)' : '官方原版 (main)';
+      const modeName = upd.installMode === 'git' ? 'Git 仓库' : '文件包';
+
+      if (pending) {
+        if (badgeEl) { badgeEl.textContent = '已更新 v' + pending + ' 待重启'; badgeEl.style.display = 'inline-flex'; }
+        if (sumEl) sumEl.innerHTML = '<span style="color:#37d67a;font-weight:600;">已完成在线更新至 v' + esc(pending) + '</span>（当前内存仍为 v' + esc(upd.currentVersion || '') + '）。请重启酒馆或执行 agy-bridge restart 后刷新网页生效。';
+        if (actEl) actEl.style.display = 'none';
+        if (notesEl) notesEl.style.display = 'none';
+        return;
+      }
+
+      if (chk && chk.ok && chk.hasUpdate) {
+        if (badgeEl) { badgeEl.textContent = '新版本 v' + chk.latestVersion; badgeEl.style.display = 'inline-flex'; }
+        if (sumEl) {
+          sumEl.innerHTML =
+            '<span style="color:#ffd085;font-weight:600;">发现新版本 v' + esc(chk.latestVersion) + '</span>' +
+            '（当前 v' + esc(upd.currentVersion || chk.currentVersion || '') + ' · ' + esc(chName) + ' · ' + esc(modeName) + '）';
+        }
+        if (notesEl) {
+          if (chk.releaseNotes) {
+            notesEl.textContent = chk.releaseNotes;
+            notesEl.style.display = 'block';
+          } else {
+            notesEl.style.display = 'none';
+          }
+        }
+        if (linkEl && chk.releaseUrl) linkEl.href = chk.releaseUrl;
+        if (applyBtn) {
+          applyBtn.disabled = Boolean(upd.updating);
+          applyBtn.textContent = upd.updating ? '正在下载并校验更新...' : '立即在线更新至 v' + chk.latestVersion;
+        }
+        if (actEl) actEl.style.display = 'flex';
+      } else if (chk && chk.ok) {
+        if (badgeEl) badgeEl.style.display = 'none';
+        if (sumEl) {
+          sumEl.textContent =
+            '当前已是最新版本 v' + (upd.currentVersion || chk.currentVersion || '') +
+            ' · ' + chName + ' · ' + modeName +
+            (chk.checkedAt ? ' · 检查于 ' + new Date(chk.checkedAt).toLocaleTimeString() : '');
+        }
+        if (actEl) actEl.style.display = 'none';
+        if (notesEl) notesEl.style.display = 'none';
+      } else if (chk && !chk.ok && chk.error) {
+        if (sumEl) sumEl.innerHTML = '<span style="color:#ff8080">检查更新失败：' + esc(chk.error) + '</span>（如直连 GitHub 超时，请先在上方填写代理地址）';
+        if (actEl) actEl.style.display = 'none';
+        if (notesEl) notesEl.style.display = 'none';
+      }
+    }
+
+    async function checkPluginUpdate(force = true) {
+      const btn = document.getElementById('btn-check-upd');
+      const sumEl = document.getElementById('upd-summary');
+      if (btn) btn.disabled = true;
+      if (sumEl) sumEl.textContent = '正在向 GitHub 检查最新版本...';
+      try {
+        const res = await fetch('/dashboard/api/update/check' + (force ? '?force=1' : ''), { headers: HEADERS });
+        const data = await res.json();
+        renderUpdateBox({
+          ...(latestUpdateState || {}),
+          currentVersion: data.currentVersion || latestUpdateState?.currentVersion,
+          channel: data.channel || latestUpdateState?.channel,
+          installMode: data.installMode || latestUpdateState?.installMode,
+          pendingRestartVersion: data.pendingRestartVersion || null,
+          lastCheck: data,
+        });
+        if (data.cooldown) {
+          showToast('15 秒内已检查过更新');
+        } else if (!data.ok) {
+          showToast('检查失败：' + (data.error || '网络异常'));
+        } else if (data.hasUpdate) {
+          showToast('发现新版本 v' + data.latestVersion);
+        } else {
+          showToast('当前已是最新版本');
+        }
+      } catch (e) {
+        showToast('检查更新出错：' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function applyPluginUpdate() {
+      const targetVer = latestUpdateState?.lastCheck?.latestVersion || '';
+      if (!window.confirm('确认在线更新至 v' + targetVer + ' 吗？\\n（会自动校验语法并在失败时回滚，保留你的 runtime-config.json 与代理配置；更新后需重启一次服务生效。）')) {
+        return;
+      }
+      const btn = document.getElementById('btn-apply-upd');
+      if (btn) { btn.disabled = true; btn.textContent = '正在下载、校验并写入更新...'; }
+      try {
+        const res = await fetch('/dashboard/api/update/apply', {
+          method: 'POST',
+          headers: HEADERS,
+          body: '{}',
+        });
+        const data = await res.json();
+        if (data.ok && data.updated) {
+          showToast('已更新至 v' + data.updatedVersion + '，请重启生效');
+          loadStatus();
+        } else if (data.ok) {
+          showToast(data.message || '已是最新版本');
+          loadStatus();
+        } else {
+          showToast('更新失败：' + (data.error || '未知错误'));
+          if (btn) { btn.disabled = false; btn.textContent = '重试在线更新'; }
+        }
+      } catch (e) {
+        showToast('在线更新异常：' + e.message);
+        if (btn) { btn.disabled = false; btn.textContent = '重试在线更新'; }
+      }
+    }
+
     document.getElementById('btn-refresh').addEventListener('click', () => {
       loadStatus();
       loadQuota(false);
     });
     document.getElementById('btn-models').addEventListener('click', () => refreshModels(true));
+    document.getElementById('btn-check-upd').addEventListener('click', () => checkPluginUpdate(true));
+    document.getElementById('btn-apply-upd').addEventListener('click', () => applyPluginUpdate());
     document.getElementById('btn-quota').addEventListener('click', () => loadQuota(true));
     document.getElementById('btn-reset-all').addEventListener('click', async () => {
       await fetch('/dashboard/api/reset', { method: 'POST', headers: HEADERS, body: '{}' });
@@ -727,6 +884,9 @@ export function createDashboardHandler({
   getModels,
   getModelsSnapshot,
   refreshModels,
+  getUpdateStatus,
+  checkUpdates,
+  applyUpdate,
   getConfig,
   updateConfig,
   getQuota,
@@ -779,9 +939,33 @@ export function createDashboardHandler({
         models: modelSnap.models,
         modelsSource: modelSnap.source,
         modelsFetchedAt: modelSnap.fetchedAt,
+        update: typeof getUpdateStatus === 'function' ? getUpdateStatus() : null,
         config: getConfig(),
         pool: poolStats,
       });
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/dashboard/api/update/check') {
+      if (typeof checkUpdates !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'Updater not configured' });
+        return true;
+      }
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const force = urlObj.searchParams.get('force') === '1' || urlObj.searchParams.get('force') === 'true';
+      const result = await checkUpdates({ force });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/dashboard/api/update/apply') {
+      if (typeof applyUpdate !== 'function') {
+        sendJson(res, 501, { ok: false, updated: false, error: 'Updater not configured' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const result = await applyUpdate({ force: Boolean(body?.force) });
+      sendJson(res, 200, result);
       return true;
     }
 

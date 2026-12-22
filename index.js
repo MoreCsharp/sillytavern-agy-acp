@@ -15,8 +15,9 @@ import {
 import { createBridgeServer } from './bridge.js';
 import { DEFAULT_ENHANCED_CONFIG, normalizeEnhancedConfig } from './enhanced.js';
 import { SessionPool } from './sessions.js';
+import { createPluginUpdater } from './updater.js';
 
-const PLUGIN_VERSION = '1.1.13-enhanced.1';
+const PLUGIN_VERSION = '1.1.14-enhanced.1';
 const PLUGIN_EDITION = 'enhanced';
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LOG_FILE = path.join(PLUGIN_DIR, 'agy-acp.log');
@@ -99,6 +100,7 @@ const initialEnhancedCfg = normalizeEnhancedConfig(savedCfg, DEFAULT_ENHANCED_EN
 let sessionPool = null;
 let bridge = null;
 let modelRegistry = null;
+let pluginUpdater = null;
 let runtimeConfig = {
   turnTimeoutSeconds:
     typeof savedCfg.turnTimeoutSeconds === 'number' && Number.isFinite(savedCfg.turnTimeoutSeconds)
@@ -187,6 +189,15 @@ export async function init(router) {
     log,
   });
 
+  pluginUpdater = createPluginUpdater({
+    pluginDir: PLUGIN_DIR,
+    currentVersion: PLUGIN_VERSION,
+    edition: PLUGIN_EDITION,
+    getProxyUrl: () => runtimeConfig.proxyUrl,
+    isBusy: () => Boolean(sessionPool && sessionPool.getStats().sessions.some((s) => s.busy)),
+    log,
+  });
+
   router.get('/status', (_req, res) => {
     const modelSnap = modelRegistry.getSnapshot();
     modelRegistry.refresh({ maxAgeMs: 5 * 60 * 1000, background: true }).catch(() => {});
@@ -203,6 +214,7 @@ export async function init(router) {
       config: { ...runtimeConfig },
       tier: sessionPool?.latestTier || null,
       pool: sessionPool ? sessionPool.getStats() : null,
+      update: pluginUpdater ? pluginUpdater.getStatus() : null,
       quota: quotaCache
         ? {
             ...quotaCache,
@@ -219,6 +231,26 @@ export async function init(router) {
       return res.json(snap);
     } catch (err) {
       return res.status(500).json({ ok: false, error: err?.message || 'Models query failed' });
+    }
+  });
+
+  router.get('/update/check', async (req, res) => {
+    try {
+      const force = req.query?.force === '1' || req.query?.force === 'true';
+      const result = await pluginUpdater.checkForUpdates({ force });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Update check failed' });
+    }
+  });
+
+  router.post('/update/apply', async (req, res) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const result = await pluginUpdater.applyUpdate({ force });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({ ok: false, updated: false, error: err?.message || 'Update apply failed' });
     }
   });
 
@@ -380,6 +412,9 @@ export async function init(router) {
       edition: PLUGIN_EDITION,
       getModelsSnapshot: () => modelRegistry.getSnapshot(),
       refreshModels: (opts) => modelRegistry.refresh(opts),
+      getUpdateStatus: () => pluginUpdater.getStatus(),
+      checkUpdates: (opts) => pluginUpdater.checkForUpdates(opts),
+      applyUpdate: (opts) => pluginUpdater.applyUpdate(opts),
       getConfig: () => ({ ...runtimeConfig }),
       updateConfig: applyRuntimeConfigPatch,
       getQuota: getQuotaSnapshot,
@@ -398,6 +433,10 @@ export async function init(router) {
     };
     console.log(`[agy-acp] v${PLUGIN_VERSION} Bridge listening on http://${BRIDGE_HOST}:${BRIDGE_PORT}/v1`);
     getQuotaSnapshot({ force: false }).catch(() => {});
+    const startupUpdateTimer = setTimeout(() => {
+      pluginUpdater?.checkForUpdates({ force: false }).catch(() => {});
+    }, 10_000);
+    startupUpdateTimer.unref?.();
   } catch (err) {
     log('ERROR', 'bridge_listen_failed', {
       host: BRIDGE_HOST,
